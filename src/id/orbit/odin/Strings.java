@@ -129,6 +129,49 @@ public final class Strings {
         p("ota_need_perm", "Allow 'Install unknown apps' for Orbit", "Izinkan 'Pasang aplikasi tidak dikenal' untuk Orbit");
         p("ota_failed", "Update check failed", "Gagal memeriksa pembaruan");
         p("s_about", "About & data", "Tentang & data");
+
+        // v2.3.0 features
+        p("s_insights", "Playtime insights", "Statistik waktu main");
+        p("s_tabs", "Tab order & visibility", "Urutan & tampilan tab");
+        p("s_bgm", "Menu BGM music", "Musik latar menu (BGM)");
+        p("s_bgm_vol", "BGM volume", "Volume BGM");
+        p("s_bgm_next", "Skip track", "Lagu berikutnya");
+        p("s_bgm_hint", "Drop .mp3/.ogg files in /sdcard/Orbit/bgm/", "Taruh file .mp3/.ogg di /sdcard/Orbit/bgm/");
+        p("s_wallpaper", "Custom wallpaper", "Wallpaper kustom");
+        p("s_wallpaper_clear", "Clear wallpaper", "Hapus wallpaper");
+        p("s_font_scale", "Text size", "Ukuran teks");
+        p("s_idle_saver", "Idle battery saver", "Hemat baterai saat diam");
+        p("s_ra", "RetroAchievements", "RetroAchievements");
+        p("s_ra_user", "RA username", "Username RA");
+        p("s_ra_key", "RA Web API key", "API key Web RA");
+        p("s_ra_sync", "Sync achievements now", "Sinkronkan pencapaian");
+        p("s_ra_synced", "RA synced · ", "RA tersinkron · ");
+        p("s_web", "Wi-Fi Web Manager", "Web Manager Wi-Fi");
+        p("s_web_on", "Start Web Manager", "Aktifkan Web Manager");
+        p("s_web_off", "Stop Web Manager", "Matikan Web Manager");
+        p("s_web_running", "Open in PC browser: ", "Buka di browser PC: ");
+        p("s_kiosk", "Kiosk / PIN lock", "Mode Kiosk / PIN");
+        p("kiosk_set", "Set 4-digit PIN (empty to disable)", "Atur PIN 4 digit (kosong untuk nonaktif)");
+        p("kiosk_enter", "Enter PIN to unlock Settings", "Masukkan PIN untuk membuka Pengaturan");
+        p("kiosk_wrong", "Wrong PIN", "PIN salah");
+        p("kiosk_saved", "Kiosk PIN updated", "PIN Kiosk diperbarui");
+        p("d_cover_picker", "Browse online covers (picker)", "Pilih cover online (galeri)");
+        p("d_verify_rom", "Verify ROM file", "Verifikasi file ROM");
+        p("d_delete_rom", "Delete ROM file", "Hapus file ROM");
+        p("d_delete_rom_q", "Permanently delete this ROM file?", "Hapus permanen file ROM ini?");
+        p("d_rom_ok", "ROM verified OK", "File ROM valid & tersedia");
+        p("d_rom_missing", "ROM file missing!", "File ROM tidak ditemukan!");
+        p("d_rom_deleted", "ROM deleted", "File ROM dihapus");
+        p("d_media_gallery", "Screenshots / preview", "Galeri screenshot / preview");
+        p("d_media_none", "Place images or .mp4 in /sdcard/Orbit/media/", "Taruh gambar atau .mp4 di /sdcard/Orbit/media/");
+        p("picker_searching", "Searching online covers…", "Mencari kandidat cover…");
+        p("picker_none", "No online covers found", "Tidak ada cover ditemukan");
+        p("scrape_failed_list", "Failed scrapes", "Cover gagal diunduh");
+        p("tab_move_up", "Move to front", "Pindahkan ke depan");
+        p("tab_toggle_vis", "Toggle show / hide", "Tampilkan / sembunyikan");
+        p("font_small", "Compact", "Kecil");
+        p("font_normal", "Normal", "Normal");
+        p("font_large", "Large", "Besar");
         p("s_permission", "Enable file access", "Aktifkan akses file");
 
         // Appearance options

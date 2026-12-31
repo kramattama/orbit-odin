@@ -191,7 +191,10 @@ public final class Scanner {
             // Skip loose BIOS/README/non-ROM bins/zips/utilities
             String lowerName = trimmedName.toLowerCase(Locale.US);
             String lowerParent = f.getParent() != null ? f.getParent().toLowerCase(Locale.US) : "";
-            if (lowerName.matches(".*(bios|firmware|readme|ark4|ark_|fasterark|psp-update|turnip|qualcomm|prodkeys|patch|cheat|driver|fivepocket|naturalshadows|sharpshadows|questcounter|rise-medicine|ciso|jiso|dax\\.exe|spirv|shader|pipeline|cache).*")) {
+            if (lowerName.matches(".*(bios|firmware|readme|ark4|ark_|fasterark|psp-update|turnip|qualcomm|prodkeys|patch|cheat|driver|fivepocket|naturalshadows|sharpshadows|questcounter|rise-medicine|ciso|jiso|dax\\.exe|spirv|shader|pipeline|cache|savedata\\d*|memcard|memorycard|sram|eeprom|savegame).*")) {
+                continue;
+            }
+            if (lowerParent.contains("savedata") || lowerParent.contains("memcard") || lowerParent.contains("saves")) {
                 continue;
             }
             // Skip generic archives/executables/VPKs unless placed inside an explicit matching system folder
@@ -350,6 +353,8 @@ public final class Scanner {
         g.plays = prefs.getPlays(g.id);
         g.lastPlayed = prefs.getLastPlayed(g.id);
         g.playtimeMs = prefs.getPlaytimeMs(g.id);
+        g.raBadge = prefs.getRaBadge(g.id);
+        g.missingRom = (g.source != null && !new File(g.source).exists());
 
         File cov = new File(covDir, g.coverKey() + ".jpg");
         g.hasCover = cov.exists() && cov.length() > 500;

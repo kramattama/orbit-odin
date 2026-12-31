@@ -70,6 +70,8 @@ public final class Models {
         public boolean hidden;
         public boolean loading;     // scraper currently fetching
         public boolean isSystemApp;
+        public boolean missingRom;  // true if ROM file disappeared (e.g. unmounted SD)
+        public String raBadge;      // RetroAchievements progress badge e.g. "14/50 · 28%"
 
         public String coverKey() {
             String base = (title != null && !title.isEmpty()) ? title : raw;

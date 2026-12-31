@@ -148,8 +148,16 @@ public final class OrbitView extends View {
     private boolean wifiOn = false;
     private String storageText = "";
 
-    private float touchDownX = 0f, touchDownY = 0f, lastDragY = 0f;
+    private float touchDownX = 0f, touchDownY = 0f, lastDragY = 0f, lastDragX = 0f;
     private boolean touchDragged = false;
+    private long lastInputMs = SystemClock.uptimeMillis();
+    private Bitmap customWallpaper = null;
+    private String loadedWallpaperPath = "";
+    private boolean showInsights = false;
+    private List<CoverSearch.Candidate> pickerItems = null;
+    private int pickerAt = 0;
+    private Models.Pick pickerSelect = null;
+    private Runnable pickerClose = null;
     private int w = 1920, h = 1080;
     private float s = 1f;
     private Models.Panel shownPanel = null;
@@ -178,6 +186,55 @@ public final class OrbitView extends View {
 
     public void triggerRedraw() {
         postInvalidateOnAnimation();
+    }
+
+    public void markUserActivity() {
+        lastInputMs = SystemClock.uptimeMillis();
+        postInvalidateOnAnimation();
+    }
+
+    public void reloadWallpaper() {
+        loadedWallpaperPath = "";
+        customWallpaper = null;
+        invalidate();
+    }
+
+    public boolean isInsightsOpen() { return showInsights; }
+    public void setInsightsOpen(boolean open) {
+        showInsights = open;
+        markUserActivity();
+    }
+
+    public boolean isPickerOpen() { return pickerItems != null; }
+    public int pickerAt() { return pickerAt; }
+    public void setPickerAt(int i) {
+        if (pickerItems == null || pickerItems.isEmpty()) return;
+        pickerAt = Math.max(0, Math.min(pickerItems.size() - 1, i));
+        markUserActivity();
+    }
+    public void showCoverPicker(List<CoverSearch.Candidate> items, Models.Pick onPick, Runnable onClose) {
+        this.pickerItems = items;
+        this.pickerAt = 0;
+        this.pickerSelect = onPick;
+        this.pickerClose = onClose;
+        markUserActivity();
+    }
+    public void closeCoverPicker() {
+        this.pickerItems = null;
+        this.pickerSelect = null;
+        if (pickerClose != null) { Runnable r = pickerClose; pickerClose = null; r.run(); }
+        markUserActivity();
+    }
+    public void confirmCoverPicker() {
+        if (pickerItems != null && pickerSelect != null && pickerAt >= 0 && pickerAt < pickerItems.size()) {
+            Models.Pick pCb = pickerSelect;
+            int idx = pickerAt;
+            pickerItems = null;
+            pickerSelect = null;
+            pickerClose = null;
+            pCb.pick(idx);
+            markUserActivity();
+        }
     }
 
     public void snapScroll() {
@@ -277,10 +334,11 @@ public final class OrbitView extends View {
         refreshThemeColors();
 
         int motion = host.prefs().getMotionMode();
-        boolean dynamic = (motion == Prefs.MOTION_DYNAMIC);
+        boolean idleSleeping = host.prefs().isIdleSaver() && (now - lastInputMs > 25_000L);
+        boolean dynamic = (motion == Prefs.MOTION_DYNAMIC) && !idleSleeping;
         boolean animate = (motion != Prefs.MOTION_OFF);
         float lerp = !animate ? 1f : (motion == Prefs.MOTION_MINIMAL ? Math.min(1f, dt * 18f) : Math.min(1f, dt * 12f));
-        animating = dynamic; // subtle ambient loop runs only in Dynamic mode
+        animating = dynamic; // pauses continuous draw loop after 25s idle to save Odin 2 battery!
 
         // Smooth accent color transition
         if (curAccent != targetAccent) {
@@ -407,6 +465,16 @@ public final class OrbitView extends View {
             drawPanel(c, shownPanel, easeOutCubic(panelAnim), now, animate);
         }
 
+        // 7. Playtime Insights overlay
+        if (showInsights) {
+            drawInsightsOverlay(c);
+        }
+
+        // 8. In-App Cover Picker overlay
+        if (pickerItems != null) {
+            drawCoverPickerOverlay(c);
+        }
+
         if (animating) {
             postInvalidateOnAnimation();
         }
@@ -415,7 +483,21 @@ public final class OrbitView extends View {
     private void drawBackground(Canvas c, Models.GameEntry cur, float dt, float timeSec, boolean dynamic, boolean animate) {
         c.drawColor(bgBase);
 
-        if (cur != null && host.prefs().isBackdropEnabled()) {
+        // Custom wallpaper (if configured) takes priority behind dim scrim
+        String wpPath = host.prefs().getWallpaperPath();
+        if (!wpPath.equals(loadedWallpaperPath)) {
+            loadedWallpaperPath = wpPath;
+            customWallpaper = null;
+            if (!wpPath.isEmpty()) {
+                customWallpaper = ImageStore.decodeSampled(new java.io.File(wpPath), 1280, 720);
+            }
+        }
+        if (customWallpaper != null && !customWallpaper.isRecycled()) {
+            imgPaint.setAlpha(Math.max(40, 255 - host.prefs().getWallpaperDim()));
+            dstRect.set(0, 0, w, h);
+            c.drawBitmap(customWallpaper, null, dstRect, imgPaint);
+            imgPaint.setAlpha(255);
+        } else if (cur != null && host.prefs().isBackdropEnabled()) {
             Bitmap bg = host.images().getBackdrop(cur);
             if (bg != curBackdropRef && bg != null && !bg.isRecycled()) {
                 prevBackdrop = curBackdropRef;
@@ -691,6 +773,12 @@ public final class OrbitView extends View {
         }
         if (cur.isDuplicate) {
             mx = drawMetaChip(c, mx, y, Strings.t("dup_badge"), withAlpha(0xFFFF6B6B, Math.round(85 * heroT)), withAlpha(0xFFFFB4B4, tAlpha));
+        }
+        if (cur.missingRom) {
+            mx = drawMetaChip(c, mx, y, "! ROM", withAlpha(0xFFFF9F43, Math.round(95 * heroT)), withAlpha(0xFFFFE0B2, tAlpha));
+        }
+        if (cur.raBadge != null && !cur.raBadge.isEmpty()) {
+            mx = drawMetaChip(c, mx, y, "★ " + cur.raBadge, withAlpha(curAccent, Math.round(52 * heroT)), withAlpha(curAccent, tAlpha));
         }
         if (cur.favorite) {
             mx = drawMetaChip(c, mx, y, "♥ " + Strings.t("tab_fav"), withAlpha(curAccent, Math.round(45 * heroT)), withAlpha(curAccent, tAlpha));
@@ -970,7 +1058,16 @@ public final class OrbitView extends View {
             drawHeart(c, ix, iy, 8.5f * s, curAccent, true);
             ix -= 32f * s;
         }
-        if (g.isDuplicate) {
+        if (g.missingRom) {
+            p.setTypeface(bold);
+            p.setTextSize(13f * s);
+            float mw = p.measureText("!") + 14f * s;
+            p.setColor(0xDDF07C00);
+            clipRect.set(ix - mw + 12f * s, iy - 11f * s, ix + 12f * s, iy + 11f * s);
+            c.drawRoundRect(clipRect, 6f * s, 6f * s, p);
+            p.setColor(0xFFFFFFFF);
+            c.drawText("!", clipRect.left + 7f * s, clipRect.top + 15.5f * s, p);
+        } else if (g.isDuplicate) {
             p.setTypeface(bold);
             p.setTextSize(13f * s);
             float dw = p.measureText("DUP") + 10f * s;
@@ -1286,12 +1383,14 @@ public final class OrbitView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        markUserActivity();
         int act = event.getAction();
         float x = event.getX();
         float y = event.getY();
         if (act == MotionEvent.ACTION_DOWN) {
             touchDownX = x;
             touchDownY = y;
+            lastDragX = x;
             lastDragY = y;
             touchDragged = false;
             return true;
@@ -1311,6 +1410,20 @@ public final class OrbitView extends View {
                     lastDragY = y;
                     invalidate();
                 }
+            } else if (pan == null && !showInsights && pickerItems == null && touchDragged) {
+                // Touch swipe navigation on Shelf (horizontal) and Grid (vertical)!
+                if (!host.prefs().isGridView() && Math.abs(x - lastDragX) > 110f * s) {
+                    int dir = (x < lastDragX) ? 1 : -1;
+                    int next = Math.max(0, Math.min(Math.max(0, host.items().size() - 1), host.selectedPos() + dir));
+                    host.onSelectGame(next, false);
+                    lastDragX = x;
+                } else if (host.prefs().isGridView() && Math.abs(y - lastDragY) > 130f * s) {
+                    int cols = gridCols();
+                    int dir = (y < lastDragY) ? cols : -cols;
+                    int next = Math.max(0, Math.min(Math.max(0, host.items().size() - 1), host.selectedPos() + dir));
+                    host.onSelectGame(next, false);
+                    lastDragY = y;
+                }
             }
             return true;
         }
@@ -1324,6 +1437,162 @@ public final class OrbitView extends View {
             }
         }
         return true;
+    }
+
+    private void drawInsightsOverlay(Canvas c) {
+        p.setColor(0xD9080B12);
+        c.drawRect(0, 0, w, h, p);
+        float px = 140f * s, py = 80f * s, pw = w - 280f * s, ph = h - 160f * s;
+        tmpRect.set(px, py, px + pw, py + ph);
+        p.setColor(bgPanel);
+        c.drawRoundRect(tmpRect, 28f * s, 28f * s, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(2f * s);
+        p.setColor(withAlpha(curAccent, 120));
+        c.drawRoundRect(tmpRect, 28f * s, 28f * s, p);
+        p.setStyle(Paint.Style.FILL);
+        hits.add(new Hit(0, 0, w, h, () -> setInsightsOpen(false)));
+
+        p.setTypeface(bold);
+        p.setTextSize(38f * s);
+        p.setColor(inkMain);
+        c.drawText(Strings.t("s_insights"), px + 48f * s, py + 72f * s, p);
+
+        // Aggregate playtime by system & top games
+        java.util.Map<String, Long> bySys = new java.util.HashMap<>();
+        long totalMs = 0L;
+        List<Models.GameEntry> sorted = new ArrayList<>(host.items());
+        for (Models.GameEntry g : sorted) {
+            if (g.playtimeMs > 0) {
+                bySys.put(g.system, bySys.getOrDefault(g.system, 0L) + g.playtimeMs);
+                totalMs += g.playtimeMs;
+            }
+        }
+        sorted.sort((a, b) -> Long.compare(b.playtimeMs, a.playtimeMs));
+
+        p.setTypeface(medium);
+        p.setTextSize(22f * s);
+        p.setColor(curAccent);
+        String totStr = totalMs > 0 ? Strings.formatDuration(totalMs) : Strings.t("never_played");
+        c.drawText(totStr, px + pw - 48f * s - p.measureText(totStr), py + 68f * s, p);
+
+        // Left column: Top 5 Games
+        float lx = px + 48f * s, ly = py + 150f * s;
+        float colW = pw * 0.48f;
+        long maxG = (!sorted.isEmpty() && sorted.get(0).playtimeMs > 0) ? sorted.get(0).playtimeMs : 1L;
+        for (int i = 0; i < Math.min(6, sorted.size()); i++) {
+            Models.GameEntry g = sorted.get(i);
+            p.setTypeface(medium);
+            p.setTextSize(22f * s);
+            p.setColor(inkMain);
+            c.drawText((i + 1) + ". " + ellipsize(g.title, colW - 100f * s, p), lx, ly, p);
+            String dur = g.playtimeMs > 0 ? Strings.formatDuration(g.playtimeMs) : (g.plays + "x");
+            p.setColor(inkMuted);
+            c.drawText(dur, lx + colW - p.measureText(dur), ly, p);
+            float frac = g.playtimeMs > 0 ? (float) g.playtimeMs / maxG : (g.plays > 0 ? 0.08f : 0f);
+            tmpRect.set(lx, ly + 12f * s, lx + colW, ly + 22f * s);
+            p.setColor(0x28FFFFFF);
+            c.drawRoundRect(tmpRect, 5f * s, 5f * s, p);
+            if (frac > 0f) {
+                tmpRect.set(lx, ly + 12f * s, lx + Math.max(12f * s, colW * frac), ly + 22f * s);
+                p.setColor(curAccent);
+                c.drawRoundRect(tmpRect, 5f * s, 5f * s, p);
+            }
+            ly += 90f * s;
+        }
+
+        // Right column: Platform Breakdown
+        float rx = px + pw * 0.56f, ry = py + 150f * s;
+        float rColW = pw * 0.39f;
+        List<Map.Entry<String, Long>> sysEntries = new ArrayList<>(bySys.entrySet());
+        sysEntries.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
+        long maxS = !sysEntries.isEmpty() ? sysEntries.get(0).getValue() : 1L;
+        for (int i = 0; i < Math.min(6, sysEntries.size()); i++) {
+            Map.Entry<String, Long> e = sysEntries.get(i);
+            p.setTypeface(bold);
+            p.setTextSize(21f * s);
+            p.setColor(inkMain);
+            c.drawText(e.getKey(), rx, ry, p);
+            String d = Strings.formatDuration(e.getValue());
+            p.setColor(curAccent);
+            c.drawText(d, rx + rColW - p.measureText(d), ry, p);
+            float frac = (float) e.getValue() / maxS;
+            tmpRect.set(rx, ry + 12f * s, rx + rColW, ry + 22f * s);
+            p.setColor(0x28FFFFFF);
+            c.drawRoundRect(tmpRect, 5f * s, 5f * s, p);
+            tmpRect.set(rx, ry + 12f * s, rx + Math.max(12f * s, rColW * frac), ry + 22f * s);
+            p.setColor(0xFF78FFD2);
+            c.drawRoundRect(tmpRect, 5f * s, 5f * s, p);
+            ry += 90f * s;
+        }
+        drawHint(c, px + 48f * s, py + ph - 36f * s, "B", Strings.t("close"), false, () -> setInsightsOpen(false));
+    }
+
+    private void drawCoverPickerOverlay(Canvas c) {
+        p.setColor(0xE0080B12);
+        c.drawRect(0, 0, w, h, p);
+        float px = 110f * s, py = 64f * s, pw = w - 220f * s, ph = h - 128f * s;
+        tmpRect.set(px, py, px + pw, py + ph);
+        p.setColor(bgPanel);
+        c.drawRoundRect(tmpRect, 28f * s, 28f * s, p);
+        hits.add(new Hit(0, 0, px, h, this::closeCoverPicker));
+
+        p.setTypeface(bold);
+        p.setTextSize(34f * s);
+        p.setColor(inkMain);
+        c.drawText(Strings.t("d_cover_picker"), px + 44f * s, py + 66f * s, p);
+
+        if (pickerItems.isEmpty()) {
+            p.setTypeface(medium);
+            p.setTextSize(26f * s);
+            p.setColor(inkMuted);
+            c.drawText(Strings.t("picker_none"), px + 44f * s, py + 160f * s, p);
+        } else {
+            int cols = 4;
+            float gap = 24f * s;
+            float cw = (pw - 88f * s - gap * (cols - 1)) / cols;
+            float ch = cw * 1.15f;
+            float startY = py + 110f * s;
+            for (int i = 0; i < Math.min(8, pickerItems.size()); i++) {
+                CoverSearch.Candidate cand = pickerItems.get(i);
+                int r = i / cols, col = i % cols;
+                float cx = px + 44f * s + col * (cw + gap);
+                float cy = startY + r * (ch + 52f * s);
+                if (cy + ch > py + ph - 70f * s) break;
+                tmpRect.set(cx, cy, cx + cw, cy + ch);
+                p.setColor(bgCard);
+                c.drawRoundRect(tmpRect, 14f * s, 14f * s, p);
+                if (cand.preview != null && !cand.preview.isRecycled()) {
+                    ImageStore.computeRects(cand.preview, tmpRect, Prefs.FIT_SMART, srcRect, dstRect);
+                    clipPath.reset();
+                    clipPath.addRoundRect(tmpRect, 14f * s, 14f * s, Path.Direction.CW);
+                    c.save();
+                    c.clipPath(clipPath);
+                    c.drawBitmap(cand.preview, srcRect, dstRect, imgPaint);
+                    c.restore();
+                }
+                if (i == pickerAt) {
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(4.5f * s);
+                    p.setColor(curAccent);
+                    c.drawRoundRect(tmpRect, 14f * s, 14f * s, p);
+                    p.setStyle(Paint.Style.FILL);
+                }
+                p.setTypeface(medium);
+                p.setTextSize(17f * s);
+                p.setColor(i == pickerAt ? curAccent : inkMuted);
+                c.drawText(ellipsize(cand.source + " · " + cand.label, cw, p), cx, cy + ch + 26f * s, p);
+                final int pickI = i;
+                hits.add(new Hit(tmpRect.left, tmpRect.top, tmpRect.right, tmpRect.bottom, () -> {
+                    pickerAt = pickI;
+                    confirmCoverPicker();
+                }));
+            }
+        }
+        drawHint(c, px + 44f * s, py + ph - 32f * s, "B", Strings.t("cancel"), false, this::closeCoverPicker);
+        if (!pickerItems.isEmpty()) {
+            drawHintRight(c, px + pw - 44f * s, py + ph - 32f * s, "A", Strings.t("select"), true, this::confirmCoverPicker);
+        }
     }
 
     private float drawMetaChip(Canvas c, float x, float y, String text, int bg, int fg) {

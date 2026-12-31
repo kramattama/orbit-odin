@@ -321,6 +321,62 @@ public final class Prefs {
     public long getLastOtaCheck() { return sp.getLong("lastOtaCheck", 0L); }
     public void setLastOtaCheck(long t) { sp.edit().putLong("lastOtaCheck", t).apply(); }
 
+    // BGM Menu Audio
+    public boolean isBgmEnabled() { return sp.getBoolean("bgmEnabled", true); }
+    public void setBgmEnabled(boolean b) { sp.edit().putBoolean("bgmEnabled", b).apply(); }
+    public int getBgmVolume() { return sp.getInt("bgmVol", 1); } // 0 soft, 1 medium, 2 loud
+    public void setBgmVolume(int v) { sp.edit().putInt("bgmVol", v).apply(); }
+
+    // Custom Wallpaper & Accessibility Font Scale & Idle Battery Saver
+    public String getWallpaperPath() { return sp.getString("wallpaperPath", ""); }
+    public void setWallpaperPath(String p) { putOrRemove("wallpaperPath", p); }
+    public int getWallpaperDim() { return sp.getInt("wallpaperDim", 160); } // 80..220
+    public void setWallpaperDim(int v) { sp.edit().putInt("wallpaperDim", v).apply(); }
+    public float getFontScale() { return sp.getFloat("fontScale", 1.0f); } // 0.9, 1.0, 1.15
+    public void setFontScale(float v) { sp.edit().putFloat("fontScale", v).apply(); }
+    public boolean isIdleSaver() { return sp.getBoolean("idleSaver", true); }
+    public void setIdleSaver(boolean b) { sp.edit().putBoolean("idleSaver", b).apply(); }
+
+    // Last tab & selected game persistence
+    public String getLastTab() { return sp.getString("lastTab", Models.TAB_ALL); }
+    public void setLastTab(String t) { sp.edit().putString("lastTab", t).apply(); }
+    public String getLastGameId() { return sp.getString("lastGameId", ""); }
+    public void setLastGameId(String id) { sp.edit().putString("lastGameId", id).apply(); }
+
+    // Tab visibility & custom order
+    public Set<String> getHiddenTabs() {
+        return new LinkedHashSet<>(sp.getStringSet("hiddenTabs", Collections.emptySet()));
+    }
+    public void toggleHiddenTab(String tab) {
+        Set<String> s = getHiddenTabs();
+        if (s.contains(tab)) s.remove(tab); else s.add(tab);
+        sp.edit().putStringSet("hiddenTabs", s).apply();
+    }
+    public List<String> getTabOrder() {
+        String raw = sp.getString("tabOrder", "");
+        List<String> out = new ArrayList<>();
+        if (!raw.isEmpty()) {
+            for (String s : raw.split("\\|")) if (!s.isEmpty()) out.add(s);
+        }
+        return out;
+    }
+    public void setTabOrder(List<String> order) {
+        sp.edit().putString("tabOrder", String.join("|", order)).apply();
+    }
+
+    // Kiosk / Parental PIN lock
+    public String getKioskPin() { return sp.getString("kioskPin", ""); }
+    public void setKioskPin(String pin) { putOrRemove("kioskPin", pin); }
+    public boolean isKioskEnabled() { return !getKioskPin().isEmpty(); }
+
+    // RetroAchievements (optional)
+    public String getRaUser() { return sp.getString("raUser", ""); }
+    public void setRaUser(String u) { putOrRemove("raUser", u); }
+    public String getRaKey() { return sp.getString("raKey", ""); }
+    public void setRaKey(String k) { putOrRemove("raKey", k); }
+    public String getRaBadge(String id) { return sp.getString("ra@" + id, null); }
+    public void setRaBadge(String id, String badge) { putOrRemove("ra@" + id, badge); }
+
     public File coversDir() {
         File dir = new File(ctx.getExternalFilesDir(null), "covers");
         if (!dir.exists()) dir.mkdirs();
