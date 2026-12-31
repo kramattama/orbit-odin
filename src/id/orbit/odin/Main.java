@@ -166,6 +166,41 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        // Pressing HOME button while inside Orbit cleanly closes overlays & returns to home screen
+        if (intent != null && intent.hasCategory(Intent.CATEGORY_HOME)) {
+            panel = null;
+            if (view != null) {
+                view.setInsightsOpen(false);
+                if (view.isPickerOpen()) view.closeCoverPicker();
+                view.markUserActivity();
+            }
+            if (!searchQuery.isEmpty() || quickFilter != QUICK_ALL) {
+                searchQuery = "";
+                quickFilter = QUICK_ALL;
+                applyFilter();
+            }
+        }
+    }
+
+    private boolean isDefaultHome() {
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            ResolveInfo ri = getPackageManager().resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+            return ri != null && ri.activityInfo != null && getPackageName().equals(ri.activityInfo.packageName);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        handleKeyDown(KeyEvent.KEYCODE_BACK, 0);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         applyImmersive();
@@ -585,7 +620,16 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
             if (panel != null) onPanelBack();
             else if (!searchQuery.isEmpty()) { searchQuery = ""; applyFilter(); }
             else if (quickFilter != QUICK_ALL) { quickFilter = QUICK_ALL; applyFilter(); }
-            else moveTaskToBack(true);
+            else if (isDefaultHome()) {
+                // Stay locked inside Orbit when set as default Home launcher!
+                if (!Models.TAB_ALL.equals(currentTab)) {
+                    onSelectTab(0);
+                } else {
+                    sfxPlay(Sfx.BACK);
+                }
+            } else {
+                moveTaskToBack(true);
+            }
             return true;
         }
 
@@ -817,7 +861,8 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 prefs.isShowSystemApps() ? Strings.t("on") : Strings.t("off"),
                 String.valueOf(hiddenCount),
                 prefs.isKioskEnabled() ? Strings.t("on") : Strings.t("off"),
-                "", "",
+                "",
+                isDefaultHome() ? "OK" : "—",
                 pendingUpdate != null ? ("v" + pendingUpdate.version) : ("v" + ota.currentVersion()),
                 "",
                 Environment.isExternalStorageManager() ? "OK" : "!"
