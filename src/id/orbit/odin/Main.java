@@ -687,7 +687,7 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 "", "", "",
                 Environment.isExternalStorageManager() ? "OK" : "!"
         };
-        panel = new Models.Panel(Strings.t("settings"), "Orbit 2.0", entries, badges, idx -> {
+        panel = new Models.Panel(Strings.t("settings"), "Orbit 2.1", entries, badges, idx -> {
             switch (idx) {
                 case 0: openLanguagePanel(); break;
                 case 1: openAppearancePanel(); break;

@@ -25,15 +25,19 @@ import android.view.View;
 
 import java.util.ArrayList;
 import java.util.Date;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * High-FPS custom Canvas UI for Orbit 2.0 (tuned for 1920x1080 Odin 2 display).
- * Zero heavy allocations inside onDraw, smooth interpolation, smart cover framing,
- * 2-line wrapped titles, platform/fav/duplicate badges, overflow-aware tabs,
- * live battery%/Wi-Fi/storage header, and animated slide-over panel.
+ * Dynamic, console-grade high-FPS Canvas renderer for Orbit 2.1 (1920x1080 Odin 2).
+ * Features:
+ * - Spring-physics card focus lift & overshoot + gliding focus ring
+ * - Smooth cross-fading blurred backdrops & Hero entrance slide/fade
+ * - Glossy diagonal sheen sweep on newly focused covers
+ * - Gentle floating ambient orbit particles & orbiting logo satellite
+ * - Sliding tab underline indicator & staggered panel row entrance
+ * - Favorite heart burst ripple & animated loading shimmer
+ * - Full respect for Dynamic / Minimal / Off motion settings
  */
 public final class OrbitView extends View {
 
@@ -48,7 +52,7 @@ public final class OrbitView extends View {
         Models.Panel activePanel();
         Map<String, Models.SystemDef> systems();
         String bannerText();
-        float bannerProgress(); // -1 for indeterminate / plain toast, 0..1 for progress
+        float bannerProgress();
         void onSelectTab(int index);
         void onSelectGame(int index, boolean launchIfSame);
         void onLaunchCurrent();
@@ -72,6 +76,15 @@ public final class OrbitView extends View {
         }
     }
 
+    // Subtle ambient particle pool (pre-allocated, zero GC)
+    private static final int PARTICLE_COUNT = 16;
+    private final float[] ptX = new float[PARTICLE_COUNT];
+    private final float[] ptY = new float[PARTICLE_COUNT];
+    private final float[] ptR = new float[PARTICLE_COUNT];
+    private final float[] ptVx = new float[PARTICLE_COUNT];
+    private final float[] ptVy = new float[PARTICLE_COUNT];
+    private final float[] ptA = new float[PARTICLE_COUNT];
+
     private final Host host;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint imgPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -79,6 +92,8 @@ public final class OrbitView extends View {
     private final RectF dstRect = new RectF();
     private final RectF tmpRect = new RectF();
     private final RectF clipRect = new RectF();
+    private final RectF focusGlideRect = new RectF();
+    private final RectF targetFocusRect = new RectF();
     private final Path clipPath = new Path();
     private final Path heartPath = new Path();
     private final List<Hit> hits = new ArrayList<>(64);
@@ -87,16 +102,45 @@ public final class OrbitView extends View {
     private final Typeface normal = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL);
     private final Typeface medium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
-    // Animation state
+    // Core animation clocks & state
     private float shelfScroll = 0f;
     private float gridScroll = 0f;
-    private float panelAnim = 0f; // 0 closed, 1 open
+    private float scrollVel = 0f;
+    private float panelAnim = 0f;
+    private long panelOpenMs = 0L;
+    private float viewModeAnim = 1f;
+    private boolean lastGridMode = false;
+
+    // Accent color smooth blend
     private int curAccent = Color.parseColor("#FFD373");
     private int targetAccent = Color.parseColor("#FFD373");
+
+    // Backdrop & Hero transition state
+    private String lastHeroId = null;
+    private long heroChangeMs = 0L;
+    private Bitmap prevBackdrop = null;
+    private Bitmap curBackdropRef = null;
+    private float backdropBlend = 1f;
+    private float sheenProgress = 1f; // 0..1 diagonal sheen sweep
+
+    // Tab indicator smooth glide
+    private float tabIndX = -1f;
+    private float tabIndW = 0f;
+
+    // Focus spring & heart burst state
+    private int lastSelPos = -1;
+    private boolean hasFocusGlide = false;
+    private float focusPop = 0f;     // damped spring impulse on selection change
+    private float focusPopVel = 0f;
+    private float favBurst = 1f;     // 0..1 expanding ring on favorite toggle
+    private boolean lastFavState = false;
+    private String lastFavId = null;
+
     private long lastFrameMs = 0L;
+    private long bootMs = SystemClock.uptimeMillis();
     private boolean animating = false;
 
-    // Cached header telemetry (refreshed every 15s)
+    // Cached header telemetry
     private long nextSysInfoMs = 0L;
     private String clockText = "12:00";
     private int batteryPct = 100;
@@ -104,14 +148,9 @@ public final class OrbitView extends View {
     private boolean wifiOn = false;
     private String storageText = "";
 
-    // Last rendered geometry
     private int w = 1920, h = 1080;
-    private float s = 1f; // density scale relative to 1080p height
-
-    // Cached panel presentation so closing animates smoothly
+    private float s = 1f;
     private Models.Panel shownPanel = null;
-
-    // Theme palette
     private int bgBase, bgCard, bgPanel, inkMain, inkMuted;
 
     public OrbitView(Context ctx, Host host) {
@@ -120,6 +159,19 @@ public final class OrbitView extends View {
         setFocusable(true);
         setFocusableInTouchMode(true);
         setDefaultFocusHighlightEnabled(false);
+        initParticles();
+    }
+
+    private void initParticles() {
+        for (int i = 0; i < PARTICLE_COUNT; i++) {
+            float seed = (i * 0.6180339f) % 1f;
+            ptX[i] = seed;
+            ptY[i] = ((i * 0.37f + 0.13f) % 1f);
+            ptR[i] = 2.2f + (i % 5) * 1.4f;
+            ptVx[i] = ((i % 2 == 0) ? 1f : -1f) * (0.004f + (i % 4) * 0.002f);
+            ptVy[i] = -(0.006f + (i % 3) * 0.003f);
+            ptA[i] = 0.08f + (i % 4) * 0.045f;
+        }
     }
 
     public void triggerRedraw() {
@@ -129,6 +181,7 @@ public final class OrbitView extends View {
     public void snapScroll() {
         shelfScroll = Math.max(0, host.selectedPos());
         gridScroll = 0f;
+        hasFocusGlide = false;
         invalidate();
     }
 
@@ -154,7 +207,6 @@ public final class OrbitView extends View {
             inkMuted = 0xFF99A4B8;
         }
 
-        // Accent color
         String mode = host.prefs().getAccentMode();
         if ("dynamic".equals(mode)) {
             List<Models.GameEntry> items = host.items();
@@ -200,8 +252,7 @@ public final class OrbitView extends View {
         } catch (Exception ignored) {}
         try {
             StatFs sf = new StatFs(Environment.getExternalStorageDirectory().getPath());
-            long avail = sf.getAvailableBytes();
-            storageText = shortBytes(avail);
+            storageText = shortBytes(sf.getAvailableBytes());
         } catch (Exception ignored) {
             storageText = "";
         }
@@ -218,63 +269,140 @@ public final class OrbitView extends View {
         long now = SystemClock.uptimeMillis();
         float dt = (lastFrameMs == 0L) ? 0.016f : Math.min(0.05f, (now - lastFrameMs) / 1000f);
         lastFrameMs = now;
+        float timeSec = (now - bootMs) / 1000f;
+
         refreshTelemetryIfNeeded(now);
         refreshThemeColors();
 
         int motion = host.prefs().getMotionMode();
-        float lerpFactor = (motion == Prefs.MOTION_OFF) ? 1f
-                : (motion == Prefs.MOTION_MINIMAL ? Math.min(1f, dt * 18f) : Math.min(1f, dt * 11f));
-        animating = false;
+        boolean dynamic = (motion == Prefs.MOTION_DYNAMIC);
+        boolean animate = (motion != Prefs.MOTION_OFF);
+        float lerp = !animate ? 1f : (motion == Prefs.MOTION_MINIMAL ? Math.min(1f, dt * 18f) : Math.min(1f, dt * 12f));
+        animating = dynamic; // subtle ambient loop runs only in Dynamic mode
 
         // Smooth accent color transition
         if (curAccent != targetAccent) {
-            curAccent = lerpColor(curAccent, targetAccent, lerpFactor);
-            if (colorDist(curAccent, targetAccent) < 6) curAccent = targetAccent;
+            curAccent = lerpColor(curAccent, targetAccent, lerp);
+            if (colorDist(curAccent, targetAccent) < 5) curAccent = targetAccent;
             else animating = true;
-        }
-
-        // Smooth panel open/close
-        Models.Panel targetPanel = host.activePanel();
-        if (targetPanel != null) shownPanel = targetPanel;
-        float panelGoal = (targetPanel != null) ? 1f : 0f;
-        if (Math.abs(panelAnim - panelGoal) > 0.005f) {
-            panelAnim += (panelGoal - panelAnim) * lerpFactor * 1.3f;
-            animating = true;
-        } else {
-            panelAnim = panelGoal;
-            if (targetPanel == null) shownPanel = null;
         }
 
         List<Models.GameEntry> items = host.items();
         int pos = Math.max(0, Math.min(Math.max(0, items.size() - 1), host.selectedPos()));
         Models.GameEntry cur = items.isEmpty() ? null : items.get(pos);
 
-        // 1. Background & Blurred Backdrop
-        drawBackground(c, cur);
+        // Detect game change -> fire spring pop, Hero slide/fade, and sheen sweep!
+        String curId = cur != null ? cur.id : null;
+        if ((curId != null && !curId.equals(lastHeroId)) || pos != lastSelPos) {
+            lastHeroId = curId;
+            lastSelPos = pos;
+            heroChangeMs = now;
+            if (animate) {
+                focusPopVel = 2.6f; // snappy spring kick
+                sheenProgress = 0f;
+                animating = true;
+            }
+        }
 
-        // 2. Top Header Bar
-        drawHeader(c);
+        // Detect favorite toggle -> heart burst ripple!
+        if (cur != null) {
+            if (cur.id.equals(lastFavId) && cur.favorite != lastFavState && cur.favorite && animate) {
+                favBurst = 0f;
+                animating = true;
+            }
+            lastFavId = cur.id;
+            lastFavState = cur.favorite;
+        }
 
-        // 3. Body (Grid or Shelf+Hero)
+        // Advance damped spring impulse (focusPop)
+        if (animate && (Math.abs(focusPop) > 0.002f || Math.abs(focusPopVel) > 0.01f)) {
+            float k = 220f, damp = 18f;
+            float acc = -k * focusPop - damp * focusPopVel;
+            focusPopVel += acc * dt;
+            focusPop += focusPopVel * dt;
+            animating = true;
+        } else {
+            focusPop = 0f;
+            focusPopVel = 0f;
+        }
+
+        // Advance sheen sweep (0 -> 1 in ~0.55s)
+        if (dynamic && sheenProgress < 1f) {
+            sheenProgress = Math.min(1f, sheenProgress + dt * 1.9f);
+            animating = true;
+        } else if (!dynamic) {
+            sheenProgress = 1f;
+        }
+
+        // Advance favorite burst (0 -> 1 in ~0.45s)
+        if (animate && favBurst < 1f) {
+            favBurst = Math.min(1f, favBurst + dt * 2.4f);
+            animating = true;
+        }
+
+        // Detect grid/shelf toggle -> smooth fade/scale transition
         boolean grid = host.prefs().isGridView();
+        if (grid != lastGridMode) {
+            lastGridMode = grid;
+            viewModeAnim = animate ? 0f : 1f;
+            hasFocusGlide = false;
+        }
+        if (viewModeAnim < 1f) {
+            viewModeAnim = Math.min(1f, viewModeAnim + dt * 4.5f);
+            animating = true;
+        }
+
+        // Panel animation
+        Models.Panel targetPanel = host.activePanel();
+        if (targetPanel != null && shownPanel != targetPanel) {
+            if (shownPanel == null) panelOpenMs = now;
+            shownPanel = targetPanel;
+        }
+        float panelGoal = (targetPanel != null) ? 1f : 0f;
+        if (Math.abs(panelAnim - panelGoal) > 0.005f) {
+            panelAnim += (panelGoal - panelAnim) * Math.min(1f, dt * 13f);
+            animating = true;
+        } else {
+            panelAnim = panelGoal;
+            if (targetPanel == null) shownPanel = null;
+        }
+
+        // Hero entrance progress (0..1 eased cubic)
+        float heroT = !animate ? 1f : easeOutCubic(Math.min(1f, (now - heroChangeMs) / 340f));
+        if (heroT < 1f) animating = true;
+
+        // 1. Background, Cross-Fading Blurred Backdrop, & Ambient Orbit Particles
+        drawBackground(c, cur, dt, timeSec, dynamic, animate);
+
+        // 2. Top Header Bar with Orbiting Logo & Gliding Tab Indicator
+        drawHeader(c, timeSec, dynamic, lerp);
+
+        // 3. Body (Grid or Shelf+Hero) with view switch transition
+        float vmE = easeOutCubic(viewModeAnim);
+        c.save();
+        if (vmE < 1f) {
+            float sc = 0.965f + 0.035f * vmE;
+            c.scale(sc, sc, w * 0.5f, h * 0.55f);
+        }
         if (items.isEmpty()) {
             drawEmptyState(c);
         } else if (grid) {
-            drawGrid(c, items, pos, lerpFactor);
+            drawGrid(c, items, pos, lerp, timeSec, dynamic, now);
         } else {
-            drawHero(c, cur, pos, items.size());
-            drawShelf(c, items, pos, lerpFactor);
+            drawHero(c, cur, pos, items.size(), heroT, timeSec, dynamic);
+            drawShelf(c, items, pos, lerp, timeSec, dynamic, now);
         }
+        c.restore();
 
         // 4. Footer hints
         drawFooter(c, grid, cur);
 
         // 5. Banner / Batch Scrape progress pill
-        drawBanner(c);
+        drawBanner(c, timeSec);
 
-        // 6. Slide-over Panel
+        // 6. Slide-over Panel with staggered row slide-in
         if (shownPanel != null && panelAnim > 0.01f) {
-            drawPanel(c, shownPanel, panelAnim);
+            drawPanel(c, shownPanel, easeOutCubic(panelAnim), now, animate);
         }
 
         if (animating) {
@@ -282,39 +410,77 @@ public final class OrbitView extends View {
         }
     }
 
-    private void drawBackground(Canvas c, Models.GameEntry cur) {
+    private void drawBackground(Canvas c, Models.GameEntry cur, float dt, float timeSec, boolean dynamic, boolean animate) {
         c.drawColor(bgBase);
+
         if (cur != null && host.prefs().isBackdropEnabled()) {
             Bitmap bg = host.images().getBackdrop(cur);
-            if (bg != null && !bg.isRecycled()) {
-                imgPaint.setAlpha(115);
-                dstRect.set(0, 0, w, h);
-                c.drawBitmap(bg, null, dstRect, imgPaint);
-                imgPaint.setAlpha(255);
+            if (bg != curBackdropRef && bg != null && !bg.isRecycled()) {
+                prevBackdrop = curBackdropRef;
+                curBackdropRef = bg;
+                backdropBlend = animate ? 0f : 1f;
             }
+            if (backdropBlend < 1f) {
+                backdropBlend = Math.min(1f, backdropBlend + dt * 2.8f);
+                animating = true;
+            }
+            dstRect.set(-20f * s, -20f * s, w + 20f * s, h + 20f * s);
+            if (dynamic) {
+                // Subtle parallax breathe on backdrop
+                float px = (float) Math.sin(timeSec * 0.35f) * 14f * s;
+                float py = (float) Math.cos(timeSec * 0.27f) * 9f * s;
+                dstRect.offset(px, py);
+            }
+            if (prevBackdrop != null && !prevBackdrop.isRecycled() && backdropBlend < 1f) {
+                imgPaint.setAlpha(Math.round(122 * (1f - backdropBlend)));
+                c.drawBitmap(prevBackdrop, null, dstRect, imgPaint);
+            }
+            if (curBackdropRef != null && !curBackdropRef.isRecycled()) {
+                imgPaint.setAlpha(Math.round(122 * backdropBlend));
+                c.drawBitmap(curBackdropRef, null, dstRect, imgPaint);
+            }
+            imgPaint.setAlpha(255);
         }
-        // Subtle radial accent glow on top-right
-        p.setShader(new RadialGradient(w * 0.78f, h * 0.28f, w * 0.55f,
-                withAlpha(curAccent, 38), withAlpha(bgBase, 0), Shader.TileMode.CLAMP));
+
+        // Dynamic breathing radial glow on hero art corner
+        float pulse = dynamic ? (0.85f + 0.15f * (float) Math.sin(timeSec * 1.4f)) : 1f;
+        float glowX = w * 0.78f + (dynamic ? (float) Math.sin(timeSec * 0.45f) * 40f * s : 0f);
+        float glowY = h * 0.29f + (dynamic ? (float) Math.cos(timeSec * 0.38f) * 28f * s : 0f);
+        p.setShader(new RadialGradient(glowX, glowY, w * 0.56f,
+                withAlpha(curAccent, Math.round(52 * pulse)), withAlpha(bgBase, 0), Shader.TileMode.CLAMP));
         c.drawRect(0, 0, w, h, p);
         p.setShader(null);
 
-        // Dark readability scrim gradient left->right & bottom
+        // Dark readability scrims
         p.setShader(new LinearGradient(0, 0, w, 0,
-                withAlpha(bgBase, 232), withAlpha(bgBase, 145), Shader.TileMode.CLAMP));
+                withAlpha(bgBase, 232), withAlpha(bgBase, 140), Shader.TileMode.CLAMP));
         c.drawRect(0, 0, w, h, p);
         p.setShader(new LinearGradient(0, h * 0.35f, 0, h,
-                withAlpha(bgBase, 0), withAlpha(bgBase, 240), Shader.TileMode.CLAMP));
+                withAlpha(bgBase, 0), withAlpha(bgBase, 238), Shader.TileMode.CLAMP));
         c.drawRect(0, h * 0.35f, w, h, p);
         p.setShader(null);
+
+        // Subtle floating ambient orbit particles (Dynamic mode only!)
+        if (dynamic) {
+            float velBoost = Math.max(-0.18f, Math.min(0.18f, scrollVel * 0.04f));
+            scrollVel *= 0.88f;
+            p.setStyle(Paint.Style.FILL);
+            for (int i = 0; i < PARTICLE_COUNT; i++) {
+                ptX[i] = wrap01(ptX[i] + (ptVx[i] - velBoost) * dt);
+                ptY[i] = wrap01(ptY[i] + ptVy[i] * dt);
+                float alphaWave = 0.65f + 0.35f * (float) Math.sin(timeSec * 1.2f + i * 1.7f);
+                p.setColor(withAlpha(curAccent, Math.round(255 * ptA[i] * alphaWave)));
+                c.drawCircle(ptX[i] * w, ptY[i] * h, ptR[i] * s, p);
+            }
+        }
     }
 
-    private void drawHeader(Canvas c) {
+    private void drawHeader(Canvas c, float timeSec, boolean dynamic, float lerp) {
         float barH = 104f * s;
         float padX = 56f * s;
         float cy = 54f * s;
 
-        // Orbit Logo icon
+        // Animated Orbit Logo icon (satellite orbits around the ring!)
         float lr = 19f * s;
         float lx = padX + lr;
         p.setStyle(Paint.Style.STROKE);
@@ -324,7 +490,14 @@ public final class OrbitView extends View {
         p.setStrokeCap(Paint.Cap.ROUND);
         c.drawLine(lx - lr * 1.15f, cy + lr * 0.9f, lx + lr * 1.15f, cy - lr * 0.9f, p);
         p.setStyle(Paint.Style.FILL);
-        c.drawCircle(lx + lr * 0.98f, cy - lr * 0.95f, 4.2f * s, p);
+        float satAngle = dynamic ? (timeSec * 0.72f - 0.75f) : -0.75f;
+        float sx = lx + (float) Math.cos(satAngle) * (lr * 1.32f);
+        float sy = cy + (float) Math.sin(satAngle) * (lr * 0.78f);
+        // Subtle glow halo behind satellite
+        p.setColor(withAlpha(curAccent, 90));
+        c.drawCircle(sx, sy, 8.2f * s, p);
+        p.setColor(0xFFFFF6DC);
+        c.drawCircle(sx, sy, 4.2f * s, p);
 
         // Wordmark
         p.setTypeface(bold);
@@ -333,16 +506,14 @@ public final class OrbitView extends View {
         float wmX = lx + lr + 20f * s;
         c.drawText("ORBIT", wmX, cy + 10f * s, p);
 
-        // Right-hand controls + status telemetry (measure right-to-left first so tabs never collide!)
+        // Right-hand telemetry
         float rx = w - padX;
-        // Menu button ≡
         float menuW = 54f * s;
         rx -= menuW * 0.5f;
         drawIconMenu(c, rx, cy, 18f * s, inkMain);
         hits.add(new Hit(rx - 30f * s, 12f * s, rx + 30f * s, barH, host::onOpenSettings));
         rx -= 58f * s;
 
-        // Clock
         p.setTypeface(bold);
         p.setTextSize(26f * s);
         p.setColor(inkMain);
@@ -351,7 +522,6 @@ public final class OrbitView extends View {
         c.drawText(clockText, rx, cy + 9f * s, p);
         rx -= 28f * s;
 
-        // Battery % + icon
         p.setTypeface(medium);
         p.setTextSize(21f * s);
         p.setColor(batteryPct <= 15 && !charging ? 0xFFFF7A70 : inkMuted);
@@ -365,11 +535,9 @@ public final class OrbitView extends View {
         drawBattery(c, rx, cy - bh * 0.5f, bw, bh, batteryPct, charging);
         rx -= 24f * s;
 
-        // Wi-Fi dot/arcs
         drawWifiIcon(c, rx - 14f * s, cy + 6f * s, 14f * s, wifiOn ? curAccent : withAlpha(inkMuted, 90));
         rx -= 44f * s;
 
-        // Optional free storage
         if (host.prefs().isShowStorage() && !storageText.isEmpty()) {
             p.setTypeface(normal);
             p.setTextSize(19f * s);
@@ -380,16 +548,13 @@ public final class OrbitView extends View {
             rx -= 26f * s;
         }
 
-        // Search icon
         drawSearchIcon(c, rx - 14f * s, cy, 13f * s, inkMain);
         hits.add(new Hit(rx - 40f * s, 12f * s, rx + 12f * s, barH, host::onOpenSearch));
         rx -= 68f * s;
 
-        // Tabs region between left logo and right status bar
+        // Tabs bar
         float tabLeft = wmX + p.measureText("ORBIT") + 78f * s;
         float tabRight = rx - 18f * s;
-
-        // L1 / R1 badges
         drawKeyPill(c, tabLeft, cy, "L1", inkMuted, 20f * s);
         float tabsStart = tabLeft + 62f * s;
         float tabsEnd = tabRight - 64f * s;
@@ -399,7 +564,6 @@ public final class OrbitView extends View {
         String activeTab = host.currentTab();
         int activeIdx = Math.max(0, tabs.indexOf(activeTab));
 
-        // Build tab widths
         float[] tw = new float[tabs.size()];
         float gap = 28f * s;
         float totalW = 0f;
@@ -411,128 +575,147 @@ public final class OrbitView extends View {
             totalW += tw[i] + (i == 0 ? 0 : gap);
         }
 
-        // Center-window tabs around activeIdx if overflowing
         float availW = Math.max(120f * s, tabsEnd - tabsStart);
         float offsetX = 0f;
         if (totalW > availW) {
             float activeCenter = 0f;
             for (int i = 0; i < activeIdx; i++) activeCenter += tw[i] + gap;
             activeCenter += tw[activeIdx] * 0.5f;
-            offsetX = activeCenter - availW * 0.5f;
-            offsetX = Math.max(0f, Math.min(totalW - availW, offsetX));
+            offsetX = Math.max(0f, Math.min(totalW - availW, activeCenter - availW * 0.5f));
         }
 
         c.save();
         c.clipRect(tabsStart, 0, tabsEnd, barH);
         float tx = tabsStart - offsetX;
+        float targetIndX = tabsStart;
+        float targetIndW = 40f * s;
         for (int i = 0; i < tabs.size(); i++) {
             String lbl = Strings.tabLabel(tabs.get(i));
             boolean isAct = (i == activeIdx);
             p.setTypeface(isAct ? bold : medium);
             p.setTextSize(24f * s);
             p.setColor(isAct ? (host.isTabFocused() ? curAccent : inkMain) : inkMuted);
+            if (isAct) {
+                targetIndX = tx;
+                targetIndW = tw[i];
+            }
             if (tx + tw[i] >= tabsStart - 10 && tx <= tabsEnd + 10) {
                 c.drawText(lbl, tx, cy + 9f * s, p);
-                if (isAct) {
-                    p.setColor(curAccent);
-                    tmpRect.set(tx, cy + 20f * s, tx + tw[i], cy + 25f * s);
-                    c.drawRoundRect(tmpRect, 3f * s, 3f * s, p);
-                }
                 final int idx = i;
                 hits.add(new Hit(Math.max(tabsStart, tx - 14f * s), 12f * s, Math.min(tabsEnd, tx + tw[i] + 14f * s), barH,
                         () -> host.onSelectTab(idx)));
             }
             tx += tw[i] + gap;
         }
+
+        // Gliding animated tab underline!
+        if (tabIndX < 0f) {
+            tabIndX = targetIndX;
+            tabIndW = targetIndW;
+        } else {
+            tabIndX += (targetIndX - tabIndX) * Math.min(1f, lerp * 1.4f);
+            tabIndW += (targetIndW - tabIndW) * Math.min(1f, lerp * 1.4f);
+            if (Math.abs(tabIndX - targetIndX) > 0.5f) animating = true;
+        }
+        p.setColor(curAccent);
+        tmpRect.set(tabIndX, cy + 20f * s, tabIndX + tabIndW, cy + 25f * s);
+        c.drawRoundRect(tmpRect, 3f * s, 3f * s, p);
         c.restore();
 
-        // Subtle tab overflow chevrons so users KNOW more tabs exist!
         if (totalW > availW) {
             p.setTypeface(bold);
             p.setTextSize(22f * s);
-            p.setColor(withAlpha(curAccent, 200));
+            p.setColor(withAlpha(curAccent, 210));
             if (offsetX > 4f) c.drawText("‹", tabsStart - 16f * s, cy + 8f * s, p);
             if (offsetX < totalW - availW - 4f) c.drawText("›", tabsEnd + 4f * s, cy + 8f * s, p);
         }
     }
 
-    private void drawHero(Canvas c, Models.GameEntry cur, int pos, int total) {
+    private void drawHero(Canvas c, Models.GameEntry cur, int pos, int total, float heroT, float timeSec, boolean dynamic) {
         if (cur == null) return;
         float left = 64f * s;
         float rightArtW = 310f * s;
         float rightArtH = 420f * s;
+        float floatY = dynamic ? (float) Math.sin(timeSec * 1.65f) * 6.5f * s : 0f;
+        float slideY = (1f - heroT) * 26f * s;
         float artX = w - 110f * s - rightArtW;
-        float artY = 148f * s;
+        float artY = 148f * s + floatY + (1f - heroT) * 20f * s;
 
-        // Right-side Hero Cover with ambient shadow & smart framing
-        drawRoundedShadow(c, artX, artY, rightArtW, rightArtH, 24f * s, withAlpha(curAccent, 65));
-        tmpRect.set(artX, artY, artX + rightArtW, artY + rightArtH);
-        drawGameArt(c, cur, tmpRect, 22f * s, false);
+        // Right-side Hero Cover with breathing glow + scale pop + glossy sheen sweep!
+        float heroScale = 0.96f + 0.04f * heroT + (dynamic ? focusPop * 0.03f : 0f);
+        float hw = rightArtW * heroScale;
+        float hh = rightArtH * heroScale;
+        float hx = artX - (hw - rightArtW) * 0.5f;
+        float hy = artY - (hh - rightArtH) * 0.5f;
+        float glowAlpha = dynamic ? (58 + 26 * (float) Math.sin(timeSec * 1.8f)) : 62;
+        drawRoundedShadow(c, hx, hy, hw, hh, 24f * s, withAlpha(curAccent, Math.round(glowAlpha)));
+        tmpRect.set(hx, hy, hx + hw, hy + hh);
+        drawGameArt(c, cur, tmpRect, 22f * s, false, dynamic ? sheenProgress : 1f, timeSec);
 
-        // Left-side text area
+        // Left-side text area with smooth entrance slide & fade
+        int tAlpha = Math.round(255 * Math.max(0.15f, heroT));
         float maxTextW = artX - left - 64f * s;
-        float y = 212f * s;
+        float y = 212f * s + slideY;
 
-        // Platform + metadata source kicker
         String kicker = cur.system.toUpperCase();
         if (cur.metaSource != null && !cur.metaSource.isEmpty()) {
             kicker += "   ·   " + cur.metaSource.toUpperCase();
         }
         p.setTypeface(bold);
         p.setTextSize(21f * s);
-        p.setColor(curAccent);
+        p.setColor(withAlpha(curAccent, tAlpha));
         c.drawText(kicker, left, y, p);
         y += 18f * s;
 
-        // Title (supports 2 lines cleanly!)
         p.setTypeface(bold);
         p.setTextSize(64f * s);
-        p.setColor(inkMain);
+        p.setColor(withAlpha(inkMain, tAlpha));
         List<String> titleLines = wrapText(cur.title, maxTextW, 2, p);
         for (String line : titleLines) {
             y += 66f * s;
             c.drawText(line, left, y, p);
         }
 
-        // Metadata pills row (Size · Plays · Playtime · DUP)
+        // Metadata pills
         y += 38f * s;
         float mx = left;
-        if (cur.size > 0) mx = drawMetaChip(c, mx, y, Formatter.formatShortFileSize(getContext(), cur.size), 0x26FFFFFF, inkMuted);
+        if (cur.size > 0) mx = drawMetaChip(c, mx, y, Formatter.formatShortFileSize(getContext(), cur.size), withAlpha(0xFFFFFFFF, Math.round(36 * heroT)), withAlpha(inkMuted, tAlpha));
         if (cur.plays > 0) {
             String pText = cur.plays == 1 ? Strings.t("play_single") : (cur.plays + Strings.t("plays_suffix"));
-            mx = drawMetaChip(c, mx, y, pText, 0x26FFFFFF, inkMuted);
+            mx = drawMetaChip(c, mx, y, pText, withAlpha(0xFFFFFFFF, Math.round(36 * heroT)), withAlpha(inkMuted, tAlpha));
         }
         if (cur.playtimeMs >= 60_000L) {
-            mx = drawMetaChip(c, mx, y, Strings.t("total_time") + Strings.formatDuration(cur.playtimeMs), 0x26FFFFFF, curAccent);
+            mx = drawMetaChip(c, mx, y, Strings.t("total_time") + Strings.formatDuration(cur.playtimeMs), withAlpha(0xFFFFFFFF, Math.round(36 * heroT)), withAlpha(curAccent, tAlpha));
         }
         if (cur.isDuplicate) {
-            mx = drawMetaChip(c, mx, y, Strings.t("dup_badge"), 0x55FF6B6B, 0xFFFFB4B4);
+            mx = drawMetaChip(c, mx, y, Strings.t("dup_badge"), withAlpha(0xFFFF6B6B, Math.round(85 * heroT)), withAlpha(0xFFFFB4B4, tAlpha));
         }
         if (cur.favorite) {
-            mx = drawMetaChip(c, mx, y, "♥ " + Strings.t("tab_fav"), withAlpha(curAccent, 45), curAccent);
+            mx = drawMetaChip(c, mx, y, "♥ " + Strings.t("tab_fav"), withAlpha(curAccent, Math.round(45 * heroT)), withAlpha(curAccent, tAlpha));
         }
 
-        // Description preview (max 2 lines)
+        // Description
         y += 50f * s;
         String desc = (cur.desc != null && !cur.desc.trim().isEmpty()) ? cur.desc.trim() : Strings.t("no_desc");
         p.setTypeface(normal);
         p.setTextSize(23f * s);
-        p.setColor(withAlpha(inkMuted, 220));
+        p.setColor(withAlpha(inkMuted, Math.round(220 * heroT)));
         for (String dl : wrapText(desc, maxTextW, 2, p)) {
             c.drawText(dl, left, y, p);
             y += 32f * s;
         }
 
-        // Buttons row: [▶ Play]  [♥]  [•••]
+        // Buttons row
         float by = Math.max(y + 18f * s, 468f * s);
         float btnH = 74f * s;
         float playW = 228f * s;
+        // Subtle glow under Play pill
+        drawRoundedShadow(c, left, by, playW, btnH, btnH * 0.5f, withAlpha(curAccent, dynamic ? 65 : 40));
         tmpRect.set(left, by, left + playW, by + btnH);
         p.setStyle(Paint.Style.FILL);
         p.setColor(curAccent);
         c.drawRoundRect(tmpRect, btnH * 0.5f, btnH * 0.5f, p);
         p.setColor(0xFF11151E);
-        // Play triangle
         heartPath.reset();
         float triX = left + 42f * s;
         float triY = by + btnH * 0.5f;
@@ -546,37 +729,43 @@ public final class OrbitView extends View {
         c.drawText(Strings.t("play"), triX + 38f * s, triY + 9f * s, p);
         hits.add(new Hit(tmpRect.left, tmpRect.top, tmpRect.right, tmpRect.bottom, host::onLaunchCurrent));
 
-        // Heart circle button
-        float hx = left + playW + 24f * s + btnH * 0.5f;
-        float hy = by + btnH * 0.5f;
+        // Heart circle with burst ripple animation!
+        float hxBtn = left + playW + 24f * s + btnH * 0.5f;
+        float hyBtn = by + btnH * 0.5f;
         p.setColor(cur.favorite ? withAlpha(curAccent, 55) : 0xCC1E2636);
-        c.drawCircle(hx, hy, btnH * 0.5f, p);
-        drawHeart(c, hx, hy, 15f * s, cur.favorite ? curAccent : inkMain, cur.favorite);
-        hits.add(new Hit(hx - btnH * 0.5f, by, hx + btnH * 0.5f, by + btnH, host::onToggleFav));
+        c.drawCircle(hxBtn, hyBtn, btnH * 0.5f, p);
+        if (favBurst < 1f) {
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth((4f * (1f - favBurst)) * s);
+            p.setColor(withAlpha(curAccent, Math.round(210 * (1f - favBurst))));
+            c.drawCircle(hxBtn, hyBtn, btnH * (0.5f + favBurst * 0.55f), p);
+            p.setStyle(Paint.Style.FILL);
+        }
+        float heartScale = favBurst < 1f ? (1f + 0.35f * (float) Math.sin(favBurst * Math.PI)) : 1f;
+        drawHeart(c, hxBtn, hyBtn, 15f * s * heartScale, cur.favorite ? curAccent : inkMain, cur.favorite);
+        hits.add(new Hit(hxBtn - btnH * 0.5f, by, hxBtn + btnH * 0.5f, by + btnH, host::onToggleFav));
 
         // More (...) button
-        float ox = hx + btnH + 20f * s;
+        float ox = hxBtn + btnH + 20f * s;
         p.setColor(0xCC1E2636);
-        c.drawCircle(ox, hy, btnH * 0.5f, p);
+        c.drawCircle(ox, hyBtn, btnH * 0.5f, p);
         p.setColor(inkMain);
-        c.drawCircle(ox - 12f * s, hy, 3.6f * s, p);
-        c.drawCircle(ox, hy, 3.6f * s, p);
-        c.drawCircle(ox + 12f * s, hy, 3.6f * s, p);
+        c.drawCircle(ox - 12f * s, hyBtn, 3.6f * s, p);
+        c.drawCircle(ox, hyBtn, 3.6f * s, p);
+        c.drawCircle(ox + 12f * s, hyBtn, 3.6f * s, p);
         hits.add(new Hit(ox - btnH * 0.5f, by, ox + btnH * 0.5f, by + btnH, host::onOpenDetails));
 
-        // Subtle counter on right of buttons
         p.setTypeface(medium);
         p.setTextSize(21f * s);
         p.setColor(inkMuted);
         String cnt = (pos + 1) + " / " + total;
-        c.drawText(cnt, artX + rightArtW - p.measureText(cnt), artY + rightArtH + 34f * s, p);
+        c.drawText(cnt, artX + rightArtW - p.measureText(cnt), 148f * s + rightArtH + 38f * s, p);
     }
 
-    private void drawShelf(Canvas c, List<Models.GameEntry> items, int pos, float lerpFactor) {
+    private void drawShelf(Canvas c, List<Models.GameEntry> items, int pos, float lerp, float timeSec, boolean dynamic, long now) {
         int sizePreset = host.prefs().getCardSize();
         float cardW = (sizePreset == 0 ? 196f : sizePreset == 2 ? 252f : 224f) * s;
-        float ratio = cardAspectHeightFactor();
-        float cardH = Math.min(312f * s, Math.max(150f * s, cardW * ratio));
+        float cardH = Math.min(312f * s, Math.max(150f * s, cardW * cardAspectHeightFactor()));
         float gap = 22f * s;
         float shelfY = h - 102f * s - cardH;
 
@@ -584,8 +773,10 @@ public final class OrbitView extends View {
         float visibleW = w - leftPad * 2f;
         int visibleCount = Math.max(1, (int) Math.floor((visibleW + gap) / (cardW + gap)));
         float targetScroll = Math.max(0f, Math.min(Math.max(0, items.size() - visibleCount), pos - 1));
-        if (Math.abs(shelfScroll - targetScroll) > 0.01f) {
-            shelfScroll += (targetScroll - shelfScroll) * lerpFactor * 1.25f;
+        float prevScroll = shelfScroll;
+        if (Math.abs(shelfScroll - targetScroll) > 0.008f) {
+            shelfScroll += (targetScroll - shelfScroll) * lerp * 1.15f;
+            scrollVel = (shelfScroll - prevScroll) * 60f;
             animating = true;
         } else {
             shelfScroll = targetScroll;
@@ -593,20 +784,29 @@ public final class OrbitView extends View {
 
         int first = Math.max(0, (int) Math.floor(shelfScroll) - 1);
         int last = Math.min(items.size() - 1, first + visibleCount + 3);
+        RectF focusedRect = null;
         for (int i = first; i <= last; i++) {
             float x = leftPad + (i - shelfScroll) * (cardW + gap);
             if (x + cardW < 0 || x > w) continue;
             boolean focused = (i == pos) && !host.isTabFocused();
-            float scale = focused ? 1.04f : 1.0f;
+            float scale = focused ? (1.06f + focusPop * 0.055f) : 1.0f;
+            float lift = focused ? (-10f * s - focusPop * 8f * s) : 0f;
             float cw = cardW * scale;
             float ch = cardH * scale;
             float cx = x - (cw - cardW) * 0.5f;
-            float cy = shelfY - (ch - cardH) * 0.5f;
+            float cy = shelfY - (ch - cardH) * 0.5f + lift;
             tmpRect.set(cx, cy, cx + cw, cy + ch);
-            drawCard(c, items.get(i), tmpRect, focused, i);
+            drawCard(c, items.get(i), tmpRect, focused, i, dynamic ? sheenProgress : 1f, timeSec);
+            if (focused) {
+                targetFocusRect.set(tmpRect);
+                focusedRect = targetFocusRect;
+            }
         }
 
-        // Scroll progress bar
+        // Gliding luminous focus ring!
+        if (focusedRect != null) drawGlidingFocusRing(c, focusedRect, lerp, timeSec, dynamic);
+
+        // Progress bar
         float barY = h - 78f * s;
         float barW = w - leftPad * 2f;
         p.setColor(0x28FFFFFF);
@@ -620,14 +820,13 @@ public final class OrbitView extends View {
         c.drawRoundRect(tmpRect, 3f * s, 3f * s, p);
     }
 
-    private void drawGrid(Canvas c, List<Models.GameEntry> items, int pos, float lerpFactor) {
+    private void drawGrid(Canvas c, List<Models.GameEntry> items, int pos, float lerp, float timeSec, boolean dynamic, long now) {
         int cols = gridCols();
         float leftPad = 64f * s;
         float gap = 22f * s;
         float cardW = (w - leftPad * 2f - gap * (cols - 1)) / cols;
         float cardH = Math.min(318f * s, Math.max(150f * s, cardW * cardAspectHeightFactor()));
 
-        // Title header above grid
         Models.GameEntry cur = items.get(pos);
         float hdrY = 160f * s;
         p.setTypeface(bold);
@@ -650,31 +849,45 @@ public final class OrbitView extends View {
         float targetScrollY = Math.max(0f, Math.min(Math.max(0f, totalRows * rowStep - areaH), curRow * rowStep - rowStep * 0.35f));
 
         if (Math.abs(gridScroll - targetScrollY) > 0.5f) {
-            gridScroll += (targetScrollY - gridScroll) * lerpFactor * 1.3f;
+            gridScroll += (targetScrollY - gridScroll) * lerp * 1.25f;
             animating = true;
         } else {
             gridScroll = targetScrollY;
         }
 
         c.save();
-        c.clipRect(0, topY - 12f * s, w, botY + 8f * s);
+        c.clipRect(0, topY - 18f * s, w, botY + 8f * s);
+        RectF focusedRect = null;
+        // Draw non-focused first, then focused on top for clean depth lift!
+        int focusedIdx = -1;
         for (int i = 0; i < items.size(); i++) {
             int row = i / cols;
             int col = i % cols;
             float y = topY + row * rowStep - gridScroll;
-            if (y + cardH < topY - 20f * s || y > botY + 20f * s) continue;
+            if (y + cardH < topY - 24f * s || y > botY + 24f * s) continue;
             float x = leftPad + col * (cardW + gap);
             boolean focused = (i == pos) && !host.isTabFocused();
-            float scale = focused ? 1.045f : 1.0f;
+            if (focused) { focusedIdx = i; continue; }
+            tmpRect.set(x, y, x + cardW, y + cardH);
+            drawCard(c, items.get(i), tmpRect, false, i, 1f, timeSec);
+        }
+        if (focusedIdx >= 0) {
+            int row = focusedIdx / cols;
+            int col = focusedIdx % cols;
+            float y = topY + row * rowStep - gridScroll;
+            float x = leftPad + col * (cardW + gap);
+            float scale = 1.055f + focusPop * 0.048f;
             float cw = cardW * scale;
             float ch = cardH * scale;
-            tmpRect.set(x - (cw - cardW) * 0.5f, y - (ch - cardH) * 0.5f,
-                    x - (cw - cardW) * 0.5f + cw, y - (ch - cardH) * 0.5f + ch);
-            drawCard(c, items.get(i), tmpRect, focused, i);
+            tmpRect.set(x - (cw - cardW) * 0.5f, y - (ch - cardH) * 0.5f - 4f * s,
+                    x - (cw - cardW) * 0.5f + cw, y - (ch - cardH) * 0.5f - 4f * s + ch);
+            drawCard(c, items.get(focusedIdx), tmpRect, true, focusedIdx, dynamic ? sheenProgress : 1f, timeSec);
+            targetFocusRect.set(tmpRect);
+            focusedRect = targetFocusRect;
         }
+        if (focusedRect != null) drawGlidingFocusRing(c, focusedRect, lerp, timeSec, dynamic);
         c.restore();
 
-        // Vertical scrollbar if overflowing
         if (totalRows * rowStep > areaH) {
             float sbX = w - 30f * s;
             float sbH = areaH;
@@ -689,30 +902,49 @@ public final class OrbitView extends View {
         }
     }
 
-    private void drawCard(Canvas c, Models.GameEntry g, RectF r, boolean focused, int index) {
+    private void drawGlidingFocusRing(Canvas c, RectF target, float lerp, float timeSec, boolean dynamic) {
+        if (!hasFocusGlide) {
+            focusGlideRect.set(target);
+            hasFocusGlide = true;
+        } else {
+            float f = Math.min(1f, lerp * 1.55f);
+            focusGlideRect.left += (target.left - focusGlideRect.left) * f;
+            focusGlideRect.top += (target.top - focusGlideRect.top) * f;
+            focusGlideRect.right += (target.right - focusGlideRect.right) * f;
+            focusGlideRect.bottom += (target.bottom - focusGlideRect.bottom) * f;
+            if (Math.abs(focusGlideRect.left - target.left) > 0.6f
+                    || Math.abs(focusGlideRect.top - target.top) > 0.6f) {
+                animating = true;
+            }
+        }
+        float rad = 20f * s;
+        float glowPulse = dynamic ? (0.7f + 0.3f * (float) Math.sin(timeSec * 3.0f)) : 0.85f;
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(10f * s);
+        p.setColor(withAlpha(curAccent, Math.round(72 * glowPulse)));
+        c.drawRoundRect(focusGlideRect, rad + 2f * s, rad + 2f * s, p);
+        p.setStrokeWidth(4.2f * s);
+        p.setColor(curAccent);
+        c.drawRoundRect(focusGlideRect, rad, rad, p);
+        p.setStyle(Paint.Style.FILL);
+    }
+
+    private void drawCard(Canvas c, Models.GameEntry g, RectF r, boolean focused, int index, float sheenT, float timeSec) {
         float rad = 20f * s;
         if (focused) {
-            drawRoundedShadow(c, r.left, r.top, r.width(), r.height(), rad + 4f * s, withAlpha(curAccent, 95));
+            drawRoundedShadow(c, r.left, r.top, r.width(), r.height(), rad + 4f * s, withAlpha(curAccent, 90));
         }
 
-        drawGameArt(c, g, r, rad, true);
+        drawGameArt(c, g, r, rad, true, focused ? sheenT : 1f, timeSec);
 
-        // Focus ring
-        if (focused) {
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(4.5f * s);
-            p.setColor(curAccent);
-            c.drawRoundRect(r, rad, rad, p);
-            p.setStyle(Paint.Style.FILL);
-        } else {
+        if (!focused) {
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(1.5f * s);
-            p.setColor(0x26FFFFFF);
+            p.setColor(0x28FFFFFF);
             c.drawRoundRect(r, rad, rad, p);
             p.setStyle(Paint.Style.FILL);
         }
 
-        // Top-left platform badge (compact & translucent so box-art logos stay legible)
         if (host.prefs().isShowBadges()) {
             String badge = Registry.shortBadge(g.system, host.systems());
             p.setTypeface(bold);
@@ -728,7 +960,6 @@ public final class OrbitView extends View {
             c.drawText(badge, bx + 6f * s, by + 14.5f * s, p);
         }
 
-        // Top-right favorite / dup indicators
         float ix = r.right - 22f * s;
         float iy = r.top + 22f * s;
         if (g.favorite) {
@@ -751,14 +982,13 @@ public final class OrbitView extends View {
         hits.add(new Hit(r.left, r.top, r.right, r.bottom, () -> host.onSelectGame(index, focused)));
     }
 
-    private void drawGameArt(Canvas c, Models.GameEntry g, RectF r, float rad, boolean showCardTitleFallback) {
+    private void drawGameArt(Canvas c, Models.GameEntry g, RectF r, float rad, boolean showCardTitleFallback, float sheenT, float timeSec) {
         clipPath.reset();
         clipPath.addRoundRect(r, rad, rad, Path.Direction.CW);
         c.save();
         c.clipPath(clipPath);
 
         int dom = host.images().getDominantColor(g, 0xFF28344B);
-        // Base card fill
         p.setShader(new LinearGradient(r.left, r.top, r.left, r.bottom,
                 mixColors(bgCard, dom, 0.24f), bgCard, Shader.TileMode.CLAMP));
         c.drawRect(r, p);
@@ -770,7 +1000,6 @@ public final class OrbitView extends View {
             if (fitMode < 0) fitMode = host.prefs().getCoverFit();
             boolean letterboxed = ImageStore.computeRects(cov, r, fitMode, srcRect, dstRect);
             if (letterboxed) {
-                // Soft tinted blurred fill behind letterboxed art
                 Bitmap bg = host.images().getBackdrop(g);
                 if (bg != null && !bg.isRecycled()) {
                     imgPaint.setAlpha(150);
@@ -782,21 +1011,19 @@ public final class OrbitView extends View {
             }
             c.drawBitmap(cov, srcRect, dstRect, imgPaint);
         } else {
-            // App icon fallback + tasteful centered presentation + 2-line title!
             Bitmap ico = host.images().getAppIcon(g);
             float centerX = r.centerX();
             float icoY = r.top + r.height() * (showCardTitleFallback ? 0.39f : 0.45f);
             float icoSize = Math.min(r.width(), r.height()) * 0.46f;
             if (ico != null && !ico.isRecycled()) {
-                p.setShader(new RadialGradient(centerX, icoY, icoSize * 1.1f,
-                        withAlpha(dom, 95), withAlpha(bgCard, 0), Shader.TileMode.CLAMP));
-                c.drawCircle(centerX, icoY, icoSize * 1.1f, p);
+                p.setShader(new RadialGradient(centerX, icoY, icoSize * 1.15f,
+                        withAlpha(dom, 105), withAlpha(bgCard, 0), Shader.TileMode.CLAMP));
+                c.drawCircle(centerX, icoY, icoSize * 1.15f, p);
                 p.setShader(null);
                 dstRect.set(centerX - icoSize * 0.5f, icoY - icoSize * 0.5f,
                         centerX + icoSize * 0.5f, icoY + icoSize * 0.5f);
                 c.drawBitmap(ico, null, dstRect, imgPaint);
             } else {
-                // Monogram fallback for ROMs without cover yet
                 p.setTypeface(bold);
                 p.setTextSize(r.width() * 0.24f);
                 p.setColor(withAlpha(inkMain, 190));
@@ -805,7 +1032,6 @@ public final class OrbitView extends View {
             }
 
             if (showCardTitleFallback) {
-                // Bottom readability scrim + 2-line wrapped title
                 p.setShader(new LinearGradient(r.left, r.bottom - r.height() * 0.42f, r.left, r.bottom,
                         0x00000000, 0xCC0A0E16, Shader.TileMode.CLAMP));
                 c.drawRect(r.left, r.bottom - r.height() * 0.42f, r.right, r.bottom, p);
@@ -824,12 +1050,24 @@ public final class OrbitView extends View {
             }
         }
 
-        // Loading shimmer dot while scraping
+        // Glossy diagonal sheen sweep when newly focused!
+        if (sheenT > 0f && sheenT < 1f) {
+            float sx = r.left - r.width() * 0.5f + sheenT * (r.width() * 2.1f);
+            p.setShader(new LinearGradient(sx - r.width() * 0.28f, r.top, sx + r.width() * 0.28f, r.bottom,
+                    new int[]{0x00FFFFFF, 0x42FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
+            c.drawRect(r, p);
+            p.setShader(null);
+        }
+
+        // Animated shimmer sweep while actively scraping metadata/cover
         if (g.loading) {
-            p.setColor(0x99000000);
-            c.drawCircle(r.centerX(), r.centerY(), 20f * s, p);
-            p.setColor(curAccent);
-            c.drawCircle(r.centerX(), r.centerY(), 7f * s, p);
+            float sh = (timeSec * 1.6f) % 1f;
+            float sx = r.left - r.width() * 0.4f + sh * r.width() * 1.8f;
+            p.setShader(new LinearGradient(sx - 50f * s, r.top, sx + 50f * s, r.bottom,
+                    new int[]{0x00FFFFFF, 0x55FFFFFF, 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
+            c.drawRect(r, p);
+            p.setShader(null);
+            animating = true;
         }
 
         c.restore();
@@ -857,7 +1095,6 @@ public final class OrbitView extends View {
         lx = drawHint(c, lx + 28f * s, fy, "L2", Strings.t("sort"), false, host::onOpenSort);
         drawHint(c, lx + 28f * s, fy, "R2", Strings.t("search"), false, host::onOpenSearch);
 
-        // Right-aligned action hints
         float rx = w - 56f * s;
         boolean swap = host.prefs().isSwapAB();
         String playKey = swap ? "B" : "A";
@@ -889,7 +1126,7 @@ public final class OrbitView extends View {
         return startX;
     }
 
-    private void drawBanner(Canvas c) {
+    private void drawBanner(Canvas c, float timeSec) {
         String text = host.bannerText();
         if (text == null || text.isEmpty()) return;
         float prog = host.bannerProgress();
@@ -898,7 +1135,6 @@ public final class OrbitView extends View {
         float tw = p.measureText(text);
         float pw = Math.min(620f * s, tw + 48f * s);
         float ph = prog >= 0f ? 52f * s : 42f * s;
-        // Bottom-center floating pill above footer hints — never overlaps header tabs or Grid cards!
         float px = (w - pw) * 0.5f;
         float py = h - 78f * s - ph - 10f * s;
 
@@ -920,15 +1156,15 @@ public final class OrbitView extends View {
             p.setColor(0x33FFFFFF);
             tmpRect.set(barX, barY, barX + barW, barY + 4f * s);
             c.drawRoundRect(tmpRect, 2f * s, 2f * s, p);
+            float fillW = barW * Math.max(0f, Math.min(1f, prog));
             p.setColor(curAccent);
-            tmpRect.set(barX, barY, barX + barW * Math.max(0f, Math.min(1f, prog)), barY + 4f * s);
+            tmpRect.set(barX, barY, barX + fillW, barY + 4f * s);
             c.drawRoundRect(tmpRect, 2f * s, 2f * s, p);
         }
     }
 
-    private void drawPanel(Canvas c, Models.Panel panel, float t) {
-        // Dim scrim behind panel
-        p.setColor(withAlpha(0xFF000000, Math.round(160 * t)));
+    private void drawPanel(Canvas c, Models.Panel panel, float t, long now, boolean animate) {
+        p.setColor(withAlpha(0xFF000000, Math.round(165 * t)));
         c.drawRect(0, 0, w, h, p);
 
         float panelW = 700f * s;
@@ -946,10 +1182,8 @@ public final class OrbitView extends View {
         c.drawRoundRect(tmpRect, 28f * s, 28f * s, p);
         p.setStyle(Paint.Style.FILL);
 
-        // Tap outside panel to close
         hits.add(new Hit(0, 0, px, h, host::onPanelBack));
 
-        // Title + counter
         float innerX = px + 40f * s;
         float innerW = panelW - 80f * s;
         float ty = py + 62f * s;
@@ -981,15 +1215,20 @@ public final class OrbitView extends View {
         int visibleRows = Math.max(1, (int) ((listBot - listTop) / (rowH + rowGap)));
         panel.scroll(visibleRows);
 
+        long ageMs = now - panelOpenMs;
         for (int i = 0; i < visibleRows && (panel.first + i) < panel.entries.length; i++) {
             int idx = panel.first + i;
+            float rowT = !animate ? 1f : easeOutCubic(Math.max(0f, Math.min(1f, (ageMs - i * 28L) / 220f)));
+            if (rowT < 1f) animating = true;
+            float rowOffset = (1f - rowT) * 28f * s;
+            int rowAlpha = Math.round(255 * rowT);
             float ry = listTop + i * (rowH + rowGap);
             boolean sel = (idx == panel.at);
-            tmpRect.set(innerX - 10f * s, ry, innerX + innerW + 10f * s, ry + rowH);
+            tmpRect.set(innerX - 10f * s + rowOffset, ry, innerX + innerW + 10f * s + rowOffset, ry + rowH);
             if (sel) {
-                p.setColor(0xFF202B3F);
+                p.setColor(withAlpha(0xFF202B3F, rowAlpha));
                 c.drawRoundRect(tmpRect, 16f * s, 16f * s, p);
-                p.setColor(curAccent);
+                p.setColor(withAlpha(curAccent, rowAlpha));
                 clipRect.set(tmpRect.left, ry + 14f * s, tmpRect.left + 6f * s, ry + rowH - 14f * s);
                 c.drawRoundRect(clipRect, 3f * s, 3f * s, p);
             }
@@ -997,20 +1236,19 @@ public final class OrbitView extends View {
             float textMaxW = innerW - (badge != null ? 130f * s : 24f * s);
             p.setTypeface(sel ? bold : medium);
             p.setTextSize(25f * s);
-            p.setColor(sel ? curAccent : inkMain);
-            c.drawText(ellipsize(panel.entries[idx], textMaxW, p), innerX + 12f * s, ry + rowH * 0.5f + 8f * s, p);
+            p.setColor(withAlpha(sel ? curAccent : inkMain, rowAlpha));
+            c.drawText(ellipsize(panel.entries[idx], textMaxW, p), innerX + 12f * s + rowOffset, ry + rowH * 0.5f + 8f * s, p);
 
             if (badge != null && !badge.isEmpty()) {
                 p.setTypeface(medium);
                 p.setTextSize(19f * s);
-                p.setColor(inkMuted);
-                c.drawText(badge, innerX + innerW - 8f * s - p.measureText(badge), ry + rowH * 0.5f + 7f * s, p);
+                p.setColor(withAlpha(inkMuted, rowAlpha));
+                c.drawText(badge, innerX + innerW - 8f * s - p.measureText(badge) + rowOffset, ry + rowH * 0.5f + 7f * s, p);
             }
             final int pickIdx = idx;
             hits.add(new Hit(tmpRect.left, tmpRect.top, tmpRect.right, tmpRect.bottom, () -> host.onPanelPick(pickIdx)));
         }
 
-        // Scrollbar
         if (panel.entries.length > visibleRows) {
             float sbX = px + panelW - 18f * s;
             float sbH = listBot - listTop;
@@ -1024,7 +1262,6 @@ public final class OrbitView extends View {
             c.drawRoundRect(tmpRect, 3f * s, 3f * s, p);
         }
 
-        // Panel divider + footer hints
         p.setColor(0x22FFFFFF);
         c.drawLine(innerX, listBot + 10f * s, innerX + innerW, listBot + 10f * s, p);
         float pfy = py + ph - 34f * s;
@@ -1038,16 +1275,11 @@ public final class OrbitView extends View {
         return sz == 0 ? 8 : (sz == 2 ? 5 : 6);
     }
 
-    public int panelVisibleRows() {
-        float rowStep = 84f * s;
-        return Math.max(4, (int) ((h - 260f * s) / rowStep));
-    }
-
     private float cardAspectHeightFactor() {
         int ratio = host.prefs().getCardRatio();
         if (ratio == Prefs.RATIO_SQUARE) return 1.0f;
         if (ratio == Prefs.RATIO_WIDE) return 0.60f;
-        return 1.33f; // crisp portrait box-art proportion
+        return 1.33f;
     }
 
     @Override
@@ -1055,7 +1287,6 @@ public final class OrbitView extends View {
         if (event.getAction() == MotionEvent.ACTION_UP) {
             float x = event.getX();
             float y = event.getY();
-            // Walk reverse order so top-most overlays/panels capture first
             for (int i = hits.size() - 1; i >= 0; i--) {
                 Hit hit = hits.get(i);
                 if (hit.r.contains(x, y)) {
@@ -1067,7 +1298,6 @@ public final class OrbitView extends View {
         return true;
     }
 
-    // --- Drawing helpers ---
     private float drawMetaChip(Canvas c, float x, float y, String text, int bg, int fg) {
         p.setTypeface(medium);
         p.setTextSize(18f * s);
@@ -1165,6 +1395,16 @@ public final class OrbitView extends View {
         c.drawLine(cx - r, cy + 9f * s, cx + r, cy + 9f * s, p);
     }
 
+    private static float easeOutCubic(float t) {
+        float u = 1f - Math.max(0f, Math.min(1f, t));
+        return 1f - u * u * u;
+    }
+
+    private static float wrap01(float v) {
+        v %= 1f;
+        return v < 0f ? v + 1f : v;
+    }
+
     private static String shortBytes(long b) {
         if (b >= 1024L * 1024L * 1024L) return Math.round(b / (1024.0 * 1024.0 * 1024.0)) + "GB";
         return Math.round(b / (1024.0 * 1024.0)) + "MB";
@@ -1201,10 +1441,7 @@ public final class OrbitView extends View {
                 line.setLength(0);
             }
         }
-        if (line.length() > 0 && out.size() < maxLines) {
-            if (idx < words.length) out.add(ellipsize(line.toString(), maxW, paint));
-            else out.add(ellipsize(line.toString(), maxW, paint));
-        }
+        if (line.length() > 0 && out.size() < maxLines) out.add(ellipsize(line.toString(), maxW, paint));
         return out;
     }
 
