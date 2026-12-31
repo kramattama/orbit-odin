@@ -336,6 +336,8 @@ public final class Prefs {
     public void setFontScale(float v) { sp.edit().putFloat("fontScale", v).apply(); }
     public boolean isIdleSaver() { return sp.getBoolean("idleSaver", true); }
     public void setIdleSaver(boolean b) { sp.edit().putBoolean("idleSaver", b).apply(); }
+    public int getEcoMode() { return sp.getInt("ecoMode", 0); } // 0 auto (<=20%), 1 always on, 2 off
+    public void setEcoMode(int v) { sp.edit().putInt("ecoMode", v).apply(); }
 
     // Last tab & selected game persistence
     public String getLastTab() { return sp.getString("lastTab", Models.TAB_ALL); }

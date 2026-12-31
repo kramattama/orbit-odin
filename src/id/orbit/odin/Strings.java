@@ -141,6 +141,10 @@ public final class Strings {
         p("s_wallpaper_clear", "Clear wallpaper", "Hapus wallpaper");
         p("s_font_scale", "Text size", "Ukuran teks");
         p("s_idle_saver", "Idle battery saver", "Hemat baterai saat diam");
+        p("s_eco_mode", "Power saver mode", "Mode hemat daya");
+        p("eco_auto", "Auto (≤20%)", "Otomatis (≤20%)");
+        p("eco_on", "Always On", "Selalu aktif");
+        p("eco_off", "Off", "Nonaktif");
         p("s_ra", "RetroAchievements", "RetroAchievements");
         p("s_ra_user", "RA username", "Username RA");
         p("s_ra_key", "RA Web API key", "API key Web RA");

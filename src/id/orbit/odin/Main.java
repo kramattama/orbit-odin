@@ -982,9 +982,11 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 Strings.t("a_show_storage"),
                 Strings.t("a_motion"),
                 Strings.t("s_idle_saver"),
+                Strings.t("s_eco_mode"),
                 Strings.t("s_wallpaper"),
                 Strings.t("s_wallpaper_clear")
         };
+        String[] ecoNames = { Strings.t("eco_auto"), Strings.t("eco_on"), Strings.t("eco_off") };
         String[] badges = {
                 fitNames[prefs.getCoverFit()],
                 ratioNames[prefs.getCardRatio()],
@@ -996,6 +998,7 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 prefs.isShowStorage() ? Strings.t("on") : Strings.t("off"),
                 motionNames[prefs.getMotionMode()],
                 prefs.isIdleSaver() ? Strings.t("on") : Strings.t("off"),
+                ecoNames[Math.max(0, Math.min(2, prefs.getEcoMode()))],
                 prefs.getWallpaperPath().isEmpty() ? Strings.t("off") : Strings.t("on"),
                 ""
         };
@@ -1012,8 +1015,9 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 case 7: prefs.setShowStorage(!prefs.isShowStorage()); panel = parent; openAppearancePanel(); break;
                 case 8: prefs.setMotionMode((prefs.getMotionMode() + 1) % 3); panel = parent; openAppearancePanel(); break;
                 case 9: prefs.setIdleSaver(!prefs.isIdleSaver()); panel = parent; openAppearancePanel(); break;
-                case 10: pickWallpaper(); break;
-                case 11: prefs.setWallpaperPath(""); view.reloadWallpaper(); panel = parent; openAppearancePanel(); break;
+                case 10: prefs.setEcoMode((prefs.getEcoMode() + 1) % 3); panel = parent; openAppearancePanel(); break;
+                case 11: pickWallpaper(); break;
+                case 12: prefs.setWallpaperPath(""); view.reloadWallpaper(); panel = parent; openAppearancePanel(); break;
             }
         }, parent);
     }
