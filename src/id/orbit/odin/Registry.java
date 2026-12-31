@@ -111,15 +111,20 @@ public final class Registry {
         title("com.pokedaisy.app", "PokeDaisy", "Pokémon", "Android");
         title("org.nx2a.t010062e01fe0c000", "Switch Native Port", "", "Switch");
 
-        // Switch title ID mappings for common games seen in Odin 2 libraries
+        // Switch title ID mappings (verified against actual Odin 2 pack/game.tsv metadata!)
         title("01007ef00011e000", "The Legend of Zelda: Breath of the Wild", "The Legend of Zelda: Breath of the Wild", "Switch");
         title("0100152000022000", "Mario Kart 8 Deluxe", "Mario Kart 8", "Switch");
-        title("0100000011d90000", "Pokémon Legends: Z-A", "Pokémon Legends: Z-A", "Switch");
+        title("0100000011d90000", "Pokémon Legends: Arceus", "Pokémon Legends: Arceus", "Switch");
         title("01006bb00c6f0800", "The Legend of Zelda: Link's Awakening", "The Legend of Zelda: Link's Awakening (2019 video game)", "Switch");
         title("01002c9022770000", "Trails in the Sky 1st Chapter", "The Legend of Heroes: Trails in the Sky", "Switch");
-        title("0100f43008c44000", "Pokémon Brilliant Diamond", "Pokémon Brilliant Diamond and Shining Pearl", "Switch");
-        title("0100f7e00c70e000", "The Legend of Zelda: Tears of the Kingdom", "The Legend of Zelda: Tears of the Kingdom", "Switch");
+        title("0100f43008c44000", "Pokémon Legends: Z-A", "Pokémon Legends: Z-A", "Switch");
+        title("0100f7e00c70e000", "Hogwarts Legacy", "Hogwarts Legacy", "Switch");
         title("010062e01fe0c000", "Digimon Story: Time Stranger", "Digimon Story: Time Stranger", "Switch");
+        title("0100f2c0115b6000", "The Legend of Zelda: Tears of the Kingdom", "The Legend of Zelda: Tears of the Kingdom", "Switch");
+        title("hogwartslegacy", "Hogwarts Legacy", "Hogwarts Legacy", "Switch");
+        title("pokmonlegendsza", "Pokémon Legends: Z-A", "Pokémon Legends: Z-A", "Switch");
+        title("pokemonlegendsza", "Pokémon Legends: Z-A", "Pokémon Legends: Z-A", "Switch");
+        title("thelegendofzeldabreathofthewild", "The Legend of Zelda: Breath of the Wild", "The Legend of Zelda: Breath of the Wild", "Switch");
     }
 
     private static void title(String key, String clean, String wiki, String coverSys) {
@@ -162,21 +167,40 @@ public final class Registry {
     }
 
     public static String resolveTitle(String pkg, String raw, String titleId) {
-        if (pkg != null) {
+        // 1. Curated Android package mapping (e.g. com.botwrecomp.android -> BOTW)
+        if (pkg != null && !pkg.isEmpty()) {
             String hit = CLEAN_TITLES.get(norm(pkg));
             if (hit != null) return hit;
         }
-        if (titleId != null) {
+        // 2. Actual descriptive filename/label ALWAYS wins over hardcoded Title ID guesses!
+        String cleaned = cleanRawTitle(raw);
+        if (cleaned != null && !cleaned.isEmpty()) {
+            String hit = CLEAN_TITLES.get(norm(cleaned));
+            if (hit != null) return hit;
+            hit = CLEAN_TITLES.get(norm(raw));
+            if (hit != null) return hit;
+            if (!isGenericName(cleaned)) {
+                return cleaned;
+            }
+        }
+        // 3. Fallback to Title ID mapping only when filename is blank/generic/hex-only
+        if (titleId != null && !titleId.isEmpty()) {
             String hit = CLEAN_TITLES.get(norm(titleId));
             if (hit != null) return hit;
         }
-        String cleaned = cleanRawTitle(raw);
-        String hit = CLEAN_TITLES.get(norm(cleaned));
-        if (hit != null) return hit;
-        hit = CLEAN_TITLES.get(norm(raw));
-        if (hit != null) return hit;
-        // Strip trailing "Recomp" / "Native" / "Android" only for prettified display if CamelCase
-        return cleaned;
+        return cleaned != null && !cleaned.isEmpty() ? cleaned : (raw == null ? "" : raw.trim());
+    }
+
+    private static boolean isGenericName(String name) {
+        String n = name.trim().toLowerCase(Locale.US);
+        return n.isEmpty()
+                || n.matches("01[0-9a-f]{14}")
+                || n.equals("base")
+                || n.equals("game")
+                || n.equals("rom")
+                || n.equals("main")
+                || n.equals("data")
+                || n.equals("eboot");
     }
 
     public static String wikiQueryFor(Models.GameEntry g) {

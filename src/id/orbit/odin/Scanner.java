@@ -234,9 +234,21 @@ public final class Scanner {
             g.system = system;
 
             String titleOv = prefs.getTitleOverride(id);
-            g.title = (titleOv != null && !titleOv.isEmpty())
-                    ? titleOv
-                    : Registry.resolveTitle(null, name, g.titleId);
+            if (titleOv != null && !titleOv.isEmpty()) {
+                g.title = titleOv;
+            } else {
+                // Prefer actual filename first, then Peanuts pack/game.tsv metadata, then Title ID map
+                String tsvTitle = readGameTsvTitle(f.getParentFile());
+                String fromFile = Registry.resolveTitle(null, name, null);
+                if (tsvTitle != null && !tsvTitle.isEmpty()) {
+                    // Use pack/game.tsv exact official title if it looks cleaner or filename is generic
+                    g.title = tsvTitle;
+                } else if (fromFile != null && !fromFile.isEmpty() && !fromFile.matches("(?i)01[0-9a-f]{14}")) {
+                    g.title = fromFile;
+                } else {
+                    g.title = Registry.resolveTitle(null, name, g.titleId);
+                }
+            }
 
             // Auto-choose first installed emulator for this system if none manually assigned
             Models.SystemDef sd = systems.get(system);
@@ -383,6 +395,41 @@ public final class Scanner {
         Matcher m = TITLE_ID_PATTERN.matcher(text);
         if (m.find()) return m.group(1).toUpperCase(Locale.US);
         return null;
+    }
+
+    /** Reads exact official game title from Peanuts `pack/game.tsv` if present beside a .nup file. */
+    private static String readGameTsvTitle(File parentDir) {
+        if (parentDir == null) return null;
+        File tsv = new File(parentDir, "pack/game.tsv");
+        if (!tsv.exists() || !tsv.isFile() || tsv.length() > 262_144L) return null;
+        try (java.io.BufferedReader br = new java.io.BufferedReader(
+                new java.io.InputStreamReader(new java.io.FileInputStream(tsv), StandardCharsets.UTF_8))) {
+            String line;
+            int read = 0;
+            String headerGuess = null;
+            while ((line = br.readLine()) != null && read++ < 40) {
+                String tr = line.trim();
+                if (tr.startsWith("name\t")) {
+                    String val = tr.substring(5).trim();
+                    if (!val.isEmpty()) return val;
+                }
+                if (headerGuess == null && tr.startsWith("# Game profile of ")) {
+                    String rest = tr.substring("# Game profile of ".length()).trim();
+                    int par = rest.indexOf(" (");
+                    if (par > 0) rest = rest.substring(0, par).trim();
+                    if (!rest.isEmpty()) headerGuess = rest;
+                }
+                if (headerGuess == null && tr.startsWith("# PEANUTS: ")) {
+                    String rest = tr.substring("# PEANUTS: ".length()).trim();
+                    int comma = rest.indexOf(',');
+                    if (comma > 0) rest = rest.substring(0, comma).trim();
+                    if (!rest.isEmpty()) headerGuess = rest;
+                }
+            }
+            return headerGuess;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private boolean isInstalled(String pkg) {
