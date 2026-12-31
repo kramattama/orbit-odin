@@ -1,0 +1,461 @@
+package id.orbit.odin;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Environment;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Typed SharedPreferences wrapper with full JSON Backup/Export/Import
+ * (including cover files) stored in /sdcard/Orbit/backup/.
+ */
+public final class Prefs {
+    public static final String PREF_NAME = "orbit";
+    public static final String BACKUP_DIR_NAME = "Orbit/backup";
+    public static final String BACKUP_FILE = "orbit_backup.json";
+
+    public static final int SORT_TITLE = 0;
+    public static final int SORT_RECENT = 1;
+    public static final int SORT_PLAYS = 2;
+    public static final int SORT_PLAYTIME = 3;
+    public static final int SORT_SIZE = 4;
+    public static final int SORT_FAV = 5;
+    public static final int SORT_SYSTEM = 6;
+
+    public static final int FIT_SMART = 0;
+    public static final int FIT_CONTAIN = 1;
+    public static final int FIT_FILL = 2;
+
+    public static final int RATIO_PORTRAIT = 0;
+    public static final int RATIO_SQUARE = 1;
+    public static final int RATIO_WIDE = 2;
+
+    public static final int THEME_ORBIT = 0;
+    public static final int THEME_OLED = 1;
+    public static final int THEME_MIDNIGHT = 2;
+
+    public static final int MOTION_DYNAMIC = 0;
+    public static final int MOTION_MINIMAL = 1;
+    public static final int MOTION_OFF = 2;
+
+    private final SharedPreferences sp;
+    private final Context ctx;
+
+    public Prefs(Context ctx) {
+        this.ctx = ctx.getApplicationContext();
+        this.sp = this.ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        Strings.setLanguage(getLanguage());
+    }
+
+    public SharedPreferences raw() { return sp; }
+
+    // Language (default English!)
+    public String getLanguage() { return sp.getString("lang", Strings.LANG_EN); }
+    public void setLanguage(String code) {
+        String v = Strings.LANG_ID.equals(code) ? Strings.LANG_ID : Strings.LANG_EN;
+        sp.edit().putString("lang", v).apply();
+        Strings.setLanguage(v);
+    }
+
+    // Appearance & Layout
+    public int getCoverFit() { return sp.getInt("coverFit", FIT_SMART); }
+    public void setCoverFit(int v) { sp.edit().putInt("coverFit", v).apply(); }
+    public int getGameCoverFit(String id) { return sp.getInt("fit@" + id, -1); }
+    public void setGameCoverFit(String id, int v) {
+        if (v < 0) sp.edit().remove("fit@" + id).apply();
+        else sp.edit().putInt("fit@" + id, v).apply();
+    }
+
+    public int getCardRatio() { return sp.getInt("cardRatio", RATIO_PORTRAIT); }
+    public void setCardRatio(int v) { sp.edit().putInt("cardRatio", v).apply(); }
+
+    public int getCardSize() { return sp.getInt("cardSize", 1); } // 0 compact, 1 normal, 2 large
+    public void setCardSize(int v) { sp.edit().putInt("cardSize", v).apply(); }
+
+    public int getTheme() { return sp.getInt("theme", THEME_ORBIT); }
+    public void setTheme(int v) { sp.edit().putInt("theme", v).apply(); }
+
+    public String getAccentMode() { return sp.getString("accentMode", "dynamic"); }
+    public void setAccentMode(String hexOrDynamic) { sp.edit().putString("accentMode", hexOrDynamic).apply(); }
+
+    public boolean isBackdropEnabled() { return sp.getBoolean("backdrop", true); }
+    public void setBackdropEnabled(boolean b) { sp.edit().putBoolean("backdrop", b).apply(); }
+
+    public boolean isShowBadges() { return sp.getBoolean("showBadges", true); }
+    public void setShowBadges(boolean b) { sp.edit().putBoolean("showBadges", b).apply(); }
+
+    public boolean isShowStorage() { return sp.getBoolean("showStorage", true); }
+    public void setShowStorage(boolean b) { sp.edit().putBoolean("showStorage", b).apply(); }
+
+    public int getMotionMode() { return sp.getInt("motion", MOTION_DYNAMIC); }
+    public void setMotionMode(int v) { sp.edit().putInt("motion", v).apply(); }
+
+    public boolean isGridView() { return sp.getBoolean("gridView", false); }
+    public void setGridView(boolean b) { sp.edit().putBoolean("gridView", b).apply(); }
+
+    public int getSortMode() { return sp.getInt("sortMode", SORT_TITLE); }
+    public void setSortMode(int v) { sp.edit().putInt("sortMode", v).apply(); }
+
+    // Controls
+    public boolean isSwapAB() { return sp.getBoolean("swapAB", false); }
+    public void setSwapAB(boolean b) { sp.edit().putBoolean("swapAB", b).apply(); }
+
+    public boolean isHaptics() { return sp.getBoolean("haptics", true); }
+    public void setHaptics(boolean b) { sp.edit().putBoolean("haptics", b).apply(); }
+
+    public boolean isSfx() { return sp.getBoolean("sfx", false); }
+    public void setSfx(boolean b) { sp.edit().putBoolean("sfx", b).apply(); }
+
+    public int getRepeatSpeed() { return sp.getInt("repeatSpeed", 1); } // 0 relaxed, 1 normal, 2 fast
+    public void setRepeatSpeed(int v) { sp.edit().putInt("repeatSpeed", v).apply(); }
+
+    // Scraper
+    public boolean isAutoFetch() { return sp.getBoolean("autoFetch", true); }
+    public void setAutoFetch(boolean b) { sp.edit().putBoolean("autoFetch", b).apply(); }
+
+    public String getSgdbKey() { return sp.getString("sgdbKey", ""); }
+    public void setSgdbKey(String k) { sp.edit().putString("sgdbKey", k == null ? "" : k.trim()).apply(); }
+
+    // Library toggles
+    public boolean isShowSystemApps() { return sp.getBoolean("showSystemApps", false); }
+    public void setShowSystemApps(boolean b) { sp.edit().putBoolean("showSystemApps", b).apply(); }
+
+    // Per-game overrides
+    public String getTitleOverride(String id) { return sp.getString("title@" + id, null); }
+    public void setTitleOverride(String id, String v) { putOrRemove("title@" + id, v); }
+
+    public String getDescOverride(String id) { return sp.getString("desc@" + id, null); }
+    public void setDescOverride(String id, String v) { putOrRemove("desc@" + id, v); }
+
+    public String getMetaSource(String id) { return sp.getString("msrc@" + id, null); }
+    public void setMetaSource(String id, String v) { putOrRemove("msrc@" + id, v); }
+
+    public String getWikiOverride(String id) { return sp.getString("wiki@" + id, null); }
+    public void setWikiOverride(String id, String v) { putOrRemove("wiki@" + id, v); }
+
+    public String getSystemOverride(String id) { return sp.getString("sysov@" + id, null); }
+    public void setSystemOverride(String id, String v) { putOrRemove("sysov@" + id, v); }
+
+    public String getGameEmulator(String id) { return sp.getString("emu@" + id, null); }
+    public void setGameEmulator(String id, String v) { putOrRemove("emu@" + id, v); }
+
+    public String getSystemEmulator(String sys) { return sp.getString("semu@" + sys, null); }
+    public void setSystemEmulator(String sys, String v) { putOrRemove("semu@" + sys, v); }
+
+    public String getCustomActivity(String id) { return sp.getString("act@" + id, null); }
+    public void setCustomActivity(String id, String v) { putOrRemove("act@" + id, v); }
+
+    public String getPeanutId(String id) { return sp.getString("pid@" + id, null); }
+    public void setPeanutId(String id, String v) { putOrRemove("pid@" + id, v); }
+
+    public boolean isPeanutAppOnly(String id) { return sp.getBoolean("papp@" + id, false); }
+    public void setPeanutAppOnly(String id, boolean b) { sp.edit().putBoolean("papp@" + id, b).apply(); }
+
+    public boolean isFavorite(String id) { return sp.getBoolean("fav@" + id, false); }
+    public void setFavorite(String id, boolean b) { sp.edit().putBoolean("fav@" + id, b).apply(); }
+
+    public boolean isHidden(String id) { return sp.getBoolean("hide@" + id, false); }
+    public void setHidden(String id, boolean b) { sp.edit().putBoolean("hide@" + id, b).apply(); }
+
+    public Set<String> getHiddenIds() {
+        Set<String> out = new LinkedHashSet<>();
+        for (Map.Entry<String, ?> e : sp.getAll().entrySet()) {
+            if (e.getKey().startsWith("hide@") && Boolean.TRUE.equals(e.getValue())) {
+                out.add(e.getKey().substring(5));
+            }
+        }
+        return out;
+    }
+
+    public void unhideAll() {
+        SharedPreferences.Editor ed = sp.edit();
+        for (String k : new ArrayList<>(sp.getAll().keySet())) {
+            if (k.startsWith("hide@")) ed.remove(k);
+        }
+        ed.apply();
+    }
+
+    // Play stats & playtime tracking
+    public int getPlays(String id) { return sp.getInt("plays@" + id, 0); }
+    public long getLastPlayed(String id) { return sp.getLong("last@" + id, 0L); }
+    public long getPlaytimeMs(String id) { return sp.getLong("ptime@" + id, 0L); }
+
+    public void recordLaunch(String id) {
+        long now = System.currentTimeMillis();
+        sp.edit()
+                .putInt("plays@" + id, getPlays(id) + 1)
+                .putLong("last@" + id, now)
+                .putString("activeGame", id)
+                .putLong("activeStart", now)
+                .apply();
+    }
+
+    public long finishActiveSession() {
+        String activeId = sp.getString("activeGame", null);
+        long start = sp.getLong("activeStart", 0L);
+        if (activeId == null || start <= 0L) return 0L;
+        long delta = System.currentTimeMillis() - start;
+        SharedPreferences.Editor ed = sp.edit().remove("activeGame").remove("activeStart");
+        // Clamp reasonable session duration: >10s and <12h
+        if (delta >= 10_000L && delta <= 12 * 3600_000L) {
+            ed.putLong("ptime@" + activeId, getPlaytimeMs(activeId) + delta);
+        } else {
+            delta = 0L;
+        }
+        ed.apply();
+        return delta;
+    }
+
+    public void resetStats(String id) {
+        sp.edit().remove("plays@" + id).remove("last@" + id).remove("ptime@" + id).apply();
+    }
+
+    // Extra ROM folders
+    public Set<String> getExtraRoots() {
+        return new LinkedHashSet<>(sp.getStringSet("roots", Collections.emptySet()));
+    }
+
+    public void addExtraRoot(String path) {
+        Set<String> s = getExtraRoots();
+        s.add(path);
+        sp.edit().putStringSet("roots", s).apply();
+    }
+
+    public void removeExtraRoot(String path) {
+        Set<String> s = getExtraRoots();
+        s.remove(path);
+        sp.edit().putStringSet("roots", s).apply();
+    }
+
+    // Custom systems (JSON map: name -> "exts|emus")
+    public LinkedHashMap<String, Models.SystemDef> getAllSystems() {
+        LinkedHashMap<String, Models.SystemDef> out = Registry.defaultSystems();
+        String json = sp.getString("customSystems", null);
+        if (json != null && !json.isEmpty()) {
+            try {
+                JSONObject o = new JSONObject(json);
+                Iterator<String> it = o.keys();
+                while (it.hasNext()) {
+                    String name = it.next();
+                    String val = o.optString(name, "");
+                    String[] parts = val.split("\\|", -1);
+                    String exts = parts.length > 0 ? parts[0] : "";
+                    String emus = parts.length > 1 ? parts[1] : "";
+                    String code = name.length() <= 4 ? name.toUpperCase() : name.substring(0, 3).toUpperCase();
+                    out.put(name, new Models.SystemDef(name, code, exts, emus, null, null, true));
+                }
+            } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    public void saveCustomSystem(String name, String exts, String emus) {
+        try {
+            JSONObject o = new JSONObject(sp.getString("customSystems", "{}"));
+            o.put(name, (exts == null ? "" : exts) + "|" + (emus == null ? "" : emus));
+            sp.edit().putString("customSystems", o.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    // Collections (JSON map: collectionName -> JSONArray of game IDs)
+    public LinkedHashMap<String, Set<String>> getCollections() {
+        LinkedHashMap<String, Set<String>> out = new LinkedHashMap<>();
+        String json = sp.getString("collections", null);
+        if (json == null || json.isEmpty()) return out;
+        try {
+            JSONObject o = new JSONObject(json);
+            Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                String name = it.next();
+                JSONArray arr = o.optJSONArray(name);
+                Set<String> ids = new LinkedHashSet<>();
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        String id = arr.optString(i, "");
+                        if (!id.isEmpty()) ids.add(id);
+                    }
+                }
+                out.put(name, ids);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    public void saveCollections(LinkedHashMap<String, Set<String>> cols) {
+        try {
+            JSONObject o = new JSONObject();
+            for (Map.Entry<String, Set<String>> e : cols.entrySet()) {
+                JSONArray arr = new JSONArray();
+                for (String id : e.getValue()) arr.put(id);
+                o.put(e.getKey(), arr);
+            }
+            sp.edit().putString("collections", o.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    // Focus helper prefs
+    public boolean isFocusAutoSync() { return sp.getBoolean("focusAutoSync", true); }
+    public void setFocusAutoSync(boolean b) { sp.edit().putBoolean("focusAutoSync", b).apply(); }
+
+    public File coversDir() {
+        File dir = new File(ctx.getExternalFilesDir(null), "covers");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    public static File publicOrbitDir() {
+        File dir = new File(Environment.getExternalStorageDirectory(), "Orbit");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    public static File backupDir() {
+        File dir = new File(Environment.getExternalStorageDirectory(), BACKUP_DIR_NAME);
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    /** Export all SharedPreferences + covers into /sdcard/Orbit/backup/. Returns count of covers copied or -1 on error. */
+    public int exportBackup() {
+        try {
+            File bDir = backupDir();
+            JSONObject root = new JSONObject();
+            root.put("version", 2);
+            root.put("exportedAt", System.currentTimeMillis());
+
+            JSONObject prefsJson = new JSONObject();
+            for (Map.Entry<String, ?> e : sp.getAll().entrySet()) {
+                Object val = e.getValue();
+                if (val instanceof Boolean || val instanceof Integer || val instanceof Long || val instanceof Float || val instanceof String) {
+                    JSONObject item = new JSONObject();
+                    item.put("t", val.getClass().getSimpleName());
+                    item.put("v", val);
+                    prefsJson.put(e.getKey(), item);
+                } else if (val instanceof Set) {
+                    JSONArray arr = new JSONArray();
+                    for (Object x : (Set<?>) val) arr.put(String.valueOf(x));
+                    JSONObject item = new JSONObject();
+                    item.put("t", "Set");
+                    item.put("v", arr);
+                    prefsJson.put(e.getKey(), item);
+                }
+            }
+            root.put("prefs", prefsJson);
+
+            File jsonFile = new File(bDir, BACKUP_FILE);
+            try (FileOutputStream fos = new FileOutputStream(jsonFile)) {
+                fos.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
+            }
+
+            File covBackup = new File(bDir, "covers");
+            if (!covBackup.exists()) covBackup.mkdirs();
+            File[] srcCovers = coversDir().listFiles();
+            int copied = 0;
+            if (srcCovers != null) {
+                for (File f : srcCovers) {
+                    if (f.isFile() && f.length() > 0) {
+                        copyFile(f, new File(covBackup, f.getName()));
+                        copied++;
+                    }
+                }
+            }
+            return copied;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** Restore SharedPreferences + covers from /sdcard/Orbit/backup/. Returns count of covers restored or -1 on error. */
+    public int importBackup() {
+        try {
+            File bDir = backupDir();
+            File jsonFile = new File(bDir, BACKUP_FILE);
+            if (!jsonFile.exists()) return -1;
+            byte[] data = readAll(jsonFile);
+            JSONObject root = new JSONObject(new String(data, StandardCharsets.UTF_8));
+            JSONObject prefsJson = root.optJSONObject("prefs");
+            if (prefsJson != null) {
+                SharedPreferences.Editor ed = sp.edit();
+                Iterator<String> it = prefsJson.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    JSONObject item = prefsJson.optJSONObject(k);
+                    if (item == null) continue;
+                    String t = item.optString("t");
+                    if ("Boolean".equals(t)) ed.putBoolean(k, item.optBoolean("v"));
+                    else if ("Integer".equals(t)) ed.putInt(k, item.optInt("v"));
+                    else if ("Long".equals(t)) ed.putLong(k, item.optLong("v"));
+                    else if ("Float".equals(t)) ed.putFloat(k, (float) item.optDouble("v"));
+                    else if ("String".equals(t)) ed.putString(k, item.optString("v"));
+                    else if ("Set".equals(t)) {
+                        JSONArray arr = item.optJSONArray("v");
+                        Set<String> s = new HashSet<>();
+                        if (arr != null) for (int i = 0; i < arr.length(); i++) s.add(arr.optString(i));
+                        ed.putStringSet(k, s);
+                    }
+                }
+                ed.apply();
+                Strings.setLanguage(getLanguage());
+            }
+
+            int restored = 0;
+            File covBackup = new File(bDir, "covers");
+            File[] src = covBackup.listFiles();
+            if (src != null) {
+                File destDir = coversDir();
+                for (File f : src) {
+                    if (f.isFile() && f.length() > 0) {
+                        copyFile(f, new File(destDir, f.getName()));
+                        restored++;
+                    }
+                }
+            }
+            return restored;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    private void putOrRemove(String k, String v) {
+        if (v == null || v.trim().isEmpty()) sp.edit().remove(k).apply();
+        else sp.edit().putString(k, v.trim()).apply();
+    }
+
+    public static void copyFile(File src, File dst) throws Exception {
+        try (FileInputStream in = new FileInputStream(src);
+             FileOutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+    }
+
+    private static byte[] readAll(File f) throws Exception {
+        byte[] buf = new byte[(int) f.length()];
+        try (FileInputStream in = new FileInputStream(f)) {
+            int off = 0;
+            while (off < buf.length) {
+                int r = in.read(buf, off, buf.length - off);
+                if (r < 0) break;
+                off += r;
+            }
+        }
+        return buf;
+    }
+}

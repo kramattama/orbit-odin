@@ -1,0 +1,8 @@
+build/
+backup_v12/
+*.jks
+*.keystore
+*.idsig
+*.apk
+.DS_Store
+Thumbs.db

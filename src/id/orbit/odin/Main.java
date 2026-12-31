@@ -1,0 +1,1400 @@
+package id.orbit.odin;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.media.AudioManager;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
+import android.provider.Settings;
+import android.view.HapticFeedbackConstants;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.widget.EditText;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.InputStream;
+import java.io.FileOutputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Orbit 2.0 Main Activity — full gamepad-first frontend for Odin 2.
+ */
+public final class Main extends Activity implements OrbitView.Host, Scraper.Callback {
+
+    private static final int REQ_PICK_COVER = 4101;
+    private static final int QUICK_ALL = 0;
+    private static final int QUICK_FAV = 1;
+    private static final int QUICK_UNPLAYED = 2;
+    private static final int QUICK_NO_COVER = 3;
+    private static final int QUICK_DUP = 4;
+
+    private Prefs prefs;
+    private ImageStore images;
+    private Scanner scanner;
+    private Scraper scraper;
+    private OrbitView view;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService bg = Executors.newSingleThreadExecutor();
+    private final Random rng = new Random();
+
+    private LinkedHashMap<String, Models.SystemDef> systems = new LinkedHashMap<>();
+    private final List<Models.GameEntry> allGames = new ArrayList<>();
+    private final List<Models.GameEntry> visibleGames = new ArrayList<>();
+    private final List<String> tabs = new ArrayList<>();
+
+    private String currentTab = Models.TAB_ALL;
+    private String searchQuery = "";
+    private int quickFilter = QUICK_ALL;
+    private int pos = 0;
+    private boolean tabFocus = false;
+    private Models.Panel panel = null;
+    private Models.GameEntry coverPickTarget = null;
+    private boolean scanning = false;
+    private boolean packagesDirty = false;
+
+    // Banner / progress pill
+    private String bannerText = null;
+    private float bannerProgress = -1f;
+    private final Runnable clearBanner = () -> {
+        bannerText = null;
+        bannerProgress = -1f;
+        if (view != null) view.triggerRedraw();
+    };
+
+    // Gamepad stick repeat handling
+    private int heldAxisKey = 0;
+    private long lastLT = 0L, lastRT = 0L;
+    private final Runnable axisRepeat = new Runnable() {
+        @Override public void run() {
+            if (heldAxisKey != 0) {
+                handleNavKey(heldAxisKey, false);
+                ui.postDelayed(this, repeatIntervalMs());
+            }
+        }
+    };
+
+    private final BroadcastReceiver pkgReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            packagesDirty = true;
+            if (hasWindowFocus()) rescan();
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = new Prefs(this);
+        systems = prefs.getAllSystems();
+        images = new ImageStore(this, prefs, () -> {
+            if (view != null) view.triggerRedraw();
+        });
+        scanner = new Scanner(this, prefs);
+        scraper = new Scraper(this, prefs, images, this);
+
+        view = new OrbitView(this, this);
+        setContentView(view);
+        applyImmersive();
+
+        IntentFilter f = new IntentFilter();
+        f.addAction(Intent.ACTION_PACKAGE_ADDED);
+        f.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        f.addAction(Intent.ACTION_PACKAGE_REPLACED);
+        f.addDataScheme("package");
+        registerReceiver(pkgReceiver, f);
+
+        rescan();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        applyImmersive();
+        long playedDelta = prefs.finishActiveSession();
+        if (playedDelta > 0L) {
+            for (Models.GameEntry g : allGames) {
+                g.playtimeMs = prefs.getPlaytimeMs(g.id);
+                g.plays = prefs.getPlays(g.id);
+                g.lastPlayed = prefs.getLastPlayed(g.id);
+            }
+            applyFilter();
+        }
+        if (packagesDirty) {
+            packagesDirty = false;
+            rescan();
+        }
+        if (view != null) view.triggerRedraw();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        try { unregisterReceiver(pkgReceiver); } catch (Exception ignored) {}
+        ui.removeCallbacksAndMessages(null);
+        scraper.shutdown();
+        images.shutdown();
+        bg.shutdownNow();
+    }
+
+    private void applyImmersive() {
+        try {
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void showBanner(String msg, float progress, long autoClearMs) {
+        ui.removeCallbacks(clearBanner);
+        bannerText = msg;
+        bannerProgress = progress;
+        view.triggerRedraw();
+        if (autoClearMs > 0) ui.postDelayed(clearBanner, autoClearMs);
+    }
+
+    private void feedback(boolean click) {
+        if (prefs.isHaptics()) {
+            view.performHapticFeedback(click ? HapticFeedbackConstants.VIRTUAL_KEY : HapticFeedbackConstants.CLOCK_TICK);
+        }
+        if (prefs.isSfx()) {
+            try {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) am.playSoundEffect(click ? AudioManager.FX_KEY_CLICK : AudioManager.FX_FOCUS_NAVIGATION_RIGHT);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private long repeatIntervalMs() {
+        int sp = prefs.getRepeatSpeed();
+        return sp == 0 ? 190L : (sp == 2 ? 75L : 120L);
+    }
+
+    // --- Scanning & Filtering ---
+    private void rescan() {
+        if (scanning) return;
+        scanning = true;
+        showBanner(Strings.t("scanning"), -1f, 0);
+        systems = prefs.getAllSystems();
+        final Map<String, Models.SystemDef> sysSnap = new LinkedHashMap<>(systems);
+        bg.submit(() -> {
+            List<Models.GameEntry> scanned;
+            try {
+                scanned = scanner.scanAll(sysSnap);
+            } catch (Exception e) {
+                ui.post(() -> {
+                    scanning = false;
+                    showBanner(Strings.t("scan_failed"), -1f, 2500);
+                });
+                return;
+            }
+            ui.post(() -> {
+                scanning = false;
+                allGames.clear();
+                allGames.addAll(scanned);
+                rebuildTabs();
+                applyFilter();
+                showBanner(Strings.t("scan_done") + allGames.size(), -1f, 2200);
+                if (prefs.isAutoFetch() && !scraper.isBatchRunning()) {
+                    // Auto-fetch missing covers for real games (capped at 30 on startup)
+                    List<Models.GameEntry> missing = new ArrayList<>();
+                    for (Models.GameEntry g : allGames) {
+                        if (!g.hidden && !g.hasCover && !Models.SYS_APP.equals(g.system) && !Models.SYS_EMULATOR.equals(g.system)) {
+                            missing.add(g);
+                            if (missing.size() >= 30) break;
+                        }
+                    }
+                    if (!missing.isEmpty()) scraper.fetchBatch(missing, systems, true);
+                }
+            });
+        });
+    }
+
+    private void rebuildTabs() {
+        tabs.clear();
+        tabs.add(Models.TAB_ALL);
+        tabs.add(Models.TAB_FAV);
+        tabs.add(Models.TAB_RECENT);
+
+        boolean hasContinue = false;
+        Set<String> presentSystems = new LinkedHashSet<>();
+        boolean hasUnknown = false;
+        for (Models.GameEntry g : allGames) {
+            if (g.hidden) continue;
+            if (g.playtimeMs >= 60_000L || g.plays > 0) hasContinue = true;
+            if (Models.SYS_UNKNOWN.equals(g.system)) hasUnknown = true;
+            else presentSystems.add(g.system);
+        }
+        if (hasContinue) tabs.add(Models.TAB_CONTINUE);
+
+        // Add user collections right after built-ins
+        for (String colName : prefs.getCollections().keySet()) {
+            tabs.add(Models.COL_PREFIX + colName);
+        }
+
+        // Add systems in registry order
+        for (String sysName : systems.keySet()) {
+            if (presentSystems.contains(sysName)) tabs.add(sysName);
+        }
+        if (hasUnknown) tabs.add(Models.TAB_UNKNOWN);
+
+        if (!tabs.contains(currentTab)) currentTab = Models.TAB_ALL;
+    }
+
+    private void applyFilter() {
+        visibleGames.clear();
+        LinkedHashMap<String, Set<String>> cols = prefs.getCollections();
+        String q = searchQuery == null ? "" : searchQuery.trim().toLowerCase(Locale.US);
+
+        for (Models.GameEntry g : allGames) {
+            if (g.hidden) continue;
+
+            // Tab filter
+            if (Models.TAB_FAV.equals(currentTab) && !g.favorite) continue;
+            else if (Models.TAB_RECENT.equals(currentTab) && g.lastPlayed <= 0) continue;
+            else if (Models.TAB_CONTINUE.equals(currentTab) && (g.plays <= 0 && g.playtimeMs < 60_000L)) continue;
+            else if (Models.TAB_UNKNOWN.equals(currentTab) && !Models.SYS_UNKNOWN.equals(g.system)) continue;
+            else if (currentTab.startsWith(Models.COL_PREFIX)) {
+                Set<String> set = cols.get(currentTab.substring(4));
+                if (set == null || !set.contains(g.id)) continue;
+            } else if (!Models.TAB_ALL.equals(currentTab) && !Models.TAB_FAV.equals(currentTab)
+                    && !Models.TAB_RECENT.equals(currentTab) && !Models.TAB_CONTINUE.equals(currentTab)) {
+                if (!currentTab.equals(g.system)) continue;
+            }
+
+            // Quick filter
+            if (quickFilter == QUICK_FAV && !g.favorite) continue;
+            if (quickFilter == QUICK_UNPLAYED && g.plays > 0) continue;
+            if (quickFilter == QUICK_NO_COVER && g.hasCover) continue;
+            if (quickFilter == QUICK_DUP && !g.isDuplicate) continue;
+
+            // Search query
+            if (!q.isEmpty()) {
+                boolean match = (g.title != null && g.title.toLowerCase(Locale.US).contains(q))
+                        || (g.raw != null && g.raw.toLowerCase(Locale.US).contains(q))
+                        || (g.system != null && g.system.toLowerCase(Locale.US).contains(q));
+                if (!match) continue;
+            }
+
+            // Hide Emulators/Apps inside "All" unless searched, OR show games cleanly first?
+            // Keep them visible if in their tab or "All" so nothing ever feels missing — sort pushes App/Emu after games!
+            visibleGames.add(g);
+        }
+
+        // Sorting
+        int sort = Models.TAB_RECENT.equals(currentTab) ? Prefs.SORT_RECENT
+                : (Models.TAB_CONTINUE.equals(currentTab) ? Prefs.SORT_PLAYTIME : prefs.getSortMode());
+        Collections.sort(visibleGames, comparatorFor(sort));
+
+        if (pos >= visibleGames.size()) pos = Math.max(0, visibleGames.size() - 1);
+        view.triggerRedraw();
+    }
+
+    private Comparator<Models.GameEntry> comparatorFor(int sort) {
+        return (a, b) -> {
+            // Keep Apps/Emulators at end when viewing All tab sorted by title
+            if (Models.TAB_ALL.equals(currentTab) && sort == Prefs.SORT_TITLE) {
+                int ra = isUtility(a) ? 1 : 0;
+                int rb = isUtility(b) ? 1 : 0;
+                if (ra != rb) return Integer.compare(ra, rb);
+            }
+            switch (sort) {
+                case Prefs.SORT_RECENT:
+                    return Long.compare(b.lastPlayed, a.lastPlayed);
+                case Prefs.SORT_PLAYS:
+                    int c = Integer.compare(b.plays, a.plays);
+                    return c != 0 ? c : a.title.compareToIgnoreCase(b.title);
+                case Prefs.SORT_PLAYTIME:
+                    int pt = Long.compare(b.playtimeMs, a.playtimeMs);
+                    return pt != 0 ? pt : Long.compare(b.lastPlayed, a.lastPlayed);
+                case Prefs.SORT_SIZE:
+                    return Long.compare(b.size, a.size);
+                case Prefs.SORT_FAV:
+                    int fv = Boolean.compare(b.favorite, a.favorite);
+                    return fv != 0 ? fv : a.title.compareToIgnoreCase(b.title);
+                case Prefs.SORT_SYSTEM:
+                    int sy = a.system.compareToIgnoreCase(b.system);
+                    return sy != 0 ? sy : a.title.compareToIgnoreCase(b.title);
+                case Prefs.SORT_TITLE:
+                default:
+                    return a.title.compareToIgnoreCase(b.title);
+            }
+        };
+    }
+
+    private static boolean isUtility(Models.GameEntry g) {
+        return Models.SYS_APP.equals(g.system) || Models.SYS_EMULATOR.equals(g.system);
+    }
+
+    // --- OrbitView.Host ---
+    @Override public Prefs prefs() { return prefs; }
+    @Override public ImageStore images() { return images; }
+    @Override public List<String> tabs() { return tabs; }
+    @Override public String currentTab() { return currentTab; }
+    @Override public List<Models.GameEntry> items() { return visibleGames; }
+    @Override public int selectedPos() { return pos; }
+    @Override public boolean isTabFocused() { return tabFocus; }
+    @Override public Models.Panel activePanel() { return panel; }
+    @Override public Map<String, Models.SystemDef> systems() { return systems; }
+    @Override public String bannerText() { return bannerText; }
+    @Override public float bannerProgress() { return bannerProgress; }
+
+    @Override public void onSelectTab(int index) {
+        if (index < 0 || index >= tabs.size()) return;
+        currentTab = tabs.get(index);
+        pos = 0;
+        tabFocus = false;
+        applyFilter();
+        view.snapScroll();
+        feedback(false);
+    }
+
+    @Override public void onSelectGame(int index, boolean launchIfSame) {
+        if (index < 0 || index >= visibleGames.size()) return;
+        if (launchIfSame && pos == index && panel == null) {
+            onLaunchCurrent();
+        } else {
+            pos = index;
+            tabFocus = false;
+            feedback(false);
+            view.triggerRedraw();
+        }
+    }
+
+    @Override public void onLaunchCurrent() {
+        Models.GameEntry g = currentGame();
+        if (g == null) return;
+        feedback(true);
+        Launcher.launch(this, prefs, g, systems);
+    }
+
+    @Override public void onToggleFav() {
+        Models.GameEntry g = currentGame();
+        if (g == null) return;
+        g.favorite = !g.favorite;
+        prefs.setFavorite(g.id, g.favorite);
+        showBanner(Strings.t(g.favorite ? "fav_added" : "fav_removed"), -1f, 1500);
+        feedback(true);
+        if (Models.TAB_FAV.equals(currentTab) || quickFilter == QUICK_FAV) applyFilter();
+        else view.triggerRedraw();
+    }
+
+    @Override public void onToggleGrid() {
+        prefs.setGridView(!prefs.isGridView());
+        feedback(false);
+        view.triggerRedraw();
+    }
+
+    @Override public void onPanelPick(int index) {
+        if (panel == null || index < 0 || index >= panel.entries.length) return;
+        panel.at = index;
+        feedback(true);
+        if (panel.action != null) panel.action.pick(index);
+        view.triggerRedraw();
+    }
+
+    @Override public void onPanelBack() {
+        if (panel != null) {
+            panel = panel.parent;
+            feedback(false);
+            view.triggerRedraw();
+        }
+    }
+
+    @Override public void onActionClick(String action) {}
+
+    private Models.GameEntry currentGame() {
+        if (visibleGames.isEmpty()) return null;
+        return visibleGames.get(Math.max(0, Math.min(visibleGames.size() - 1, pos)));
+    }
+
+    // --- Scraper.Callback ---
+    @Override public void onGameUpdated(Models.GameEntry g, boolean coverUpdated) {
+        ui.post(() -> view.triggerRedraw());
+    }
+
+    @Override public void onBatchProgress(int done, int total, String currentTitle) {
+        ui.post(() -> showBanner(Strings.t("sc_batch_running") + done + "/" + total + " · " + currentTitle,
+                total <= 0 ? 0f : (float) done / total, 0));
+    }
+
+    @Override public void onBatchFinished(int updated, int total) {
+        ui.post(() -> {
+            if (total == 0) showBanner(Strings.t("sc_batch_none"), -1f, 2200);
+            else showBanner(Strings.t("sc_batch_done") + updated + "/" + total, 1f, 2800);
+            view.triggerRedraw();
+        });
+    }
+
+    @Override public void onRateLimited() {
+        ui.post(() -> showBanner(Strings.t("sc_rate_limit"), -1f, 2000));
+    }
+
+    // --- Gamepad & Keyboard Handling ---
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        int code = e.getKeyCode();
+        int act = e.getAction();
+        if (act == KeyEvent.ACTION_DOWN) {
+            if (handleKeyDown(code, e.getRepeatCount())) return true;
+        } else if (act == KeyEvent.ACTION_UP) {
+            if (code == KeyEvent.KEYCODE_BUTTON_L2 || code == KeyEvent.KEYCODE_BUTTON_R2) return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    private boolean handleKeyDown(int code, int repeat) {
+        boolean swap = prefs.isSwapAB();
+        int confirmCode = swap ? KeyEvent.KEYCODE_BUTTON_B : KeyEvent.KEYCODE_BUTTON_A;
+        int backCode = swap ? KeyEvent.KEYCODE_BUTTON_A : KeyEvent.KEYCODE_BUTTON_B;
+
+        if (code == KeyEvent.KEYCODE_BACK || code == backCode) {
+            if (panel != null) onPanelBack();
+            else if (!searchQuery.isEmpty()) { searchQuery = ""; applyFilter(); }
+            else if (quickFilter != QUICK_ALL) { quickFilter = QUICK_ALL; applyFilter(); }
+            else moveTaskToBack(true);
+            return true;
+        }
+
+        if (code == confirmCode || code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+            if (panel != null) onPanelPick(panel.at);
+            else if (tabFocus) { tabFocus = false; view.triggerRedraw(); }
+            else onLaunchCurrent();
+            return true;
+        }
+
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+            return handleNavKey(code, repeat == 0);
+        }
+
+        if (code == KeyEvent.KEYCODE_BUTTON_L1) { cycleTab(-1); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_R1) { cycleTab(1); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_L2) { onOpenSort(); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_R2) { onOpenSearch(); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_THUMBL) { openCategoryPicker(); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_THUMBR) { pickRandomGame(); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_SELECT) { onToggleGrid(); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_START || code == KeyEvent.KEYCODE_MENU) { onOpenSettings(); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_X) { if (panel == null) onToggleFav(); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_Y) { if (panel == null) onOpenDetails(); return true; }
+        return false;
+    }
+
+    private boolean handleNavKey(int code, boolean first) {
+        if (panel != null) {
+            if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                panel.at = Math.max(0, panel.at - 1);
+                feedback(false);
+            } else if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                panel.at = Math.min(panel.entries.length - 1, panel.at + 1);
+                feedback(false);
+            } else if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+                onPanelBack();
+            }
+            view.triggerRedraw();
+            return true;
+        }
+
+        if (tabFocus) {
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT) cycleTab(-1);
+            else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) cycleTab(1);
+            else if (code == KeyEvent.KEYCODE_DPAD_DOWN) { tabFocus = false; feedback(false); view.triggerRedraw(); }
+            return true;
+        }
+
+        int n = visibleGames.size();
+        if (n == 0) {
+            if (code == KeyEvent.KEYCODE_DPAD_UP) { tabFocus = true; view.triggerRedraw(); }
+            return true;
+        }
+
+        boolean grid = prefs.isGridView();
+        int cols = view.gridCols();
+        int next = pos;
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+            next = (pos > 0) ? pos - 1 : (first ? n - 1 : 0);
+        } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            next = (pos < n - 1) ? pos + 1 : (first ? 0 : n - 1);
+        } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
+            if (!grid || pos < cols) {
+                tabFocus = true;
+                feedback(false);
+                view.triggerRedraw();
+                return true;
+            }
+            next = Math.max(0, pos - cols);
+        } else if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+            if (grid) next = Math.min(n - 1, pos + cols);
+        }
+        if (next != pos) {
+            pos = next;
+            feedback(false);
+            view.triggerRedraw();
+        }
+        return true;
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+        if ((ev.getSource() & InputDevice.SOURCE_JOYSTICK) != 0 && ev.getAction() == MotionEvent.ACTION_MOVE) {
+            // Left stick navigation
+            float x = ev.getAxisValue(MotionEvent.AXIS_X);
+            float y = ev.getAxisValue(MotionEvent.AXIS_Y);
+            float hx = ev.getAxisValue(MotionEvent.AXIS_HAT_X);
+            float hy = ev.getAxisValue(MotionEvent.AXIS_HAT_Y);
+            int key = 0;
+            if (hx < -0.5f || x < -0.6f) key = KeyEvent.KEYCODE_DPAD_LEFT;
+            else if (hx > 0.5f || x > 0.6f) key = KeyEvent.KEYCODE_DPAD_RIGHT;
+            else if (hy < -0.5f || y < -0.6f) key = KeyEvent.KEYCODE_DPAD_UP;
+            else if (hy > 0.5f || y > 0.6f) key = KeyEvent.KEYCODE_DPAD_DOWN;
+
+            if (key != heldAxisKey) {
+                ui.removeCallbacks(axisRepeat);
+                heldAxisKey = key;
+                if (key != 0) {
+                    handleNavKey(key, true);
+                    ui.postDelayed(axisRepeat, 260L);
+                }
+            }
+
+            // Right stick page jump
+            float rx = ev.getAxisValue(MotionEvent.AXIS_Z);
+            if (panel == null && !visibleGames.isEmpty()) {
+                long now = System.currentTimeMillis();
+                if (rx > 0.7f && now - lastRT > 260) {
+                    lastRT = now;
+                    pos = Math.min(visibleGames.size() - 1, pos + view.gridCols());
+                    feedback(false);
+                    view.triggerRedraw();
+                } else if (rx < -0.7f && now - lastLT > 260) {
+                    lastLT = now;
+                    pos = Math.max(0, pos - view.gridCols());
+                    feedback(false);
+                    view.triggerRedraw();
+                }
+            }
+
+            // Analog triggers L2/R2
+            long now = System.currentTimeMillis();
+            if (ev.getAxisValue(MotionEvent.AXIS_LTRIGGER) > 0.7f && now - lastLT > 450) {
+                lastLT = now;
+                onOpenSort();
+            } else if (ev.getAxisValue(MotionEvent.AXIS_RTRIGGER) > 0.7f && now - lastRT > 450) {
+                lastRT = now;
+                onOpenSearch();
+            }
+            return true;
+        }
+        return super.dispatchGenericMotionEvent(ev);
+    }
+
+    private void cycleTab(int dir) {
+        if (tabs.isEmpty()) return;
+        int idx = Math.max(0, tabs.indexOf(currentTab));
+        idx = (idx + dir + tabs.size()) % tabs.size();
+        onSelectTab(idx);
+    }
+
+    private void pickRandomGame() {
+        if (visibleGames.isEmpty()) return;
+        pos = rng.nextInt(visibleGames.size());
+        tabFocus = false;
+        feedback(true);
+        view.triggerRedraw();
+    }
+
+    private void openCategoryPicker() {
+        String[] entries = new String[tabs.size()];
+        for (int i = 0; i < tabs.size(); i++) entries[i] = Strings.tabLabel(tabs.get(i));
+        panel = new Models.Panel(Strings.t("select"), entries, i -> {
+            panel = null;
+            onSelectTab(i);
+        }, panel);
+        panel.at = Math.max(0, tabs.indexOf(currentTab));
+        view.triggerRedraw();
+    }
+
+    // --- Menus ---
+    @Override
+    public void onOpenSettings() {
+        if (panel != null) { panel = null; view.triggerRedraw(); return; }
+        Models.FocusAudit fa = Focus.audit(this, allGames);
+        int hiddenCount = prefs.getHiddenIds().size();
+        int dupCount = countDuplicates();
+        String langLabel = Strings.isIndonesian() ? "ID" : "EN";
+
+        String[] entries = {
+                Strings.t("s_language"),
+                Strings.t("s_appearance"),
+                Strings.t("s_controls"),
+                Strings.t("s_scrape_batch"),
+                Strings.t("s_scrape_settings"),
+                Strings.t("quick_filter"),
+                Strings.t("s_collections"),
+                Strings.t("s_duplicates"),
+                Strings.t("s_focus"),
+                Strings.t("s_rescan"),
+                Strings.t("s_systems"),
+                Strings.t("s_add_system"),
+                Strings.t("s_add_folder"),
+                Strings.t("s_manage_folders"),
+                Strings.t("s_sys_apps"),
+                Strings.t("s_hidden"),
+                Strings.t("s_backup"),
+                Strings.t("s_launcher"),
+                Strings.t("s_about"),
+                Strings.t("s_permission")
+        };
+        String[] badges = {
+                langLabel, "", "",
+                scraper.isBatchRunning() ? "…" : "",
+                "", "",
+                String.valueOf(prefs.getCollections().size()),
+                String.valueOf(dupCount),
+                fa.supported ? (fa.missingGames.isEmpty() ? "OK" : ("+" + fa.missingGames.size())) : "—",
+                "", String.valueOf(systems.size()), "", "",
+                String.valueOf(prefs.getExtraRoots().size()),
+                prefs.isShowSystemApps() ? Strings.t("on") : Strings.t("off"),
+                String.valueOf(hiddenCount),
+                "", "", "",
+                Environment.isExternalStorageManager() ? "OK" : "!"
+        };
+        panel = new Models.Panel(Strings.t("settings"), "Orbit 2.0", entries, badges, idx -> {
+            switch (idx) {
+                case 0: openLanguagePanel(); break;
+                case 1: openAppearancePanel(); break;
+                case 2: openControlsPanel(); break;
+                case 3: openBatchScrapePanel(); break;
+                case 4: openScraperSettingsPanel(); break;
+                case 5: openQuickFilterPanel(); break;
+                case 6: openCollectionsPanel(); break;
+                case 7: openDuplicatesPanel(); break;
+                case 8: openFocusPanel(); break;
+                case 9: panel = null; rescan(); break;
+                case 10: openSystemsPanel(""); break;
+                case 11: promptAddSystem(); break;
+                case 12: openFolderBrowser(null); break;
+                case 13: openManageFoldersPanel(); break;
+                case 14: prefs.setShowSystemApps(!prefs.isShowSystemApps()); panel = null; rescan(); break;
+                case 15: openHiddenPanel(); break;
+                case 16: openBackupPanel(); break;
+                case 17: openHomeChooser(); break;
+                case 18: showInfoDialog(Strings.t("s_about"), Strings.t("about_body")); break;
+                case 19: requestAllFilesPermission(); break;
+            }
+        }, null);
+        view.triggerRedraw();
+    }
+
+    private void openLanguagePanel() {
+        String[] entries = { Strings.t("lang_en"), Strings.t("lang_id") };
+        panel = new Models.Panel(Strings.t("s_language"), entries, i -> {
+            prefs.setLanguage(i == 1 ? Strings.LANG_ID : Strings.LANG_EN);
+            rebuildTabs();
+            applyFilter();
+            panel = null;
+            showBanner(Strings.t("lang_changed"), -1f, 1800);
+            onOpenSettings();
+        }, panel);
+        panel.at = Strings.isIndonesian() ? 1 : 0;
+    }
+
+    private void openAppearancePanel() {
+        String[] fitNames = { Strings.t("fit_smart"), Strings.t("fit_contain"), Strings.t("fit_fill") };
+        String[] ratioNames = { Strings.t("ratio_portrait"), Strings.t("ratio_square"), Strings.t("ratio_wide") };
+        String[] sizeNames = { Strings.t("size_compact"), Strings.t("size_normal"), Strings.t("size_large") };
+        String[] themeNames = { Strings.t("theme_orbit"), Strings.t("theme_oled"), Strings.t("theme_midnight") };
+        String[] motionNames = { Strings.t("motion_dynamic"), Strings.t("motion_minimal"), Strings.t("motion_off") };
+
+        String[] entries = {
+                Strings.t("a_cover_fit"),
+                Strings.t("a_card_ratio"),
+                Strings.t("a_card_size"),
+                Strings.t("a_theme"),
+                Strings.t("a_accent"),
+                Strings.t("a_backdrop"),
+                Strings.t("a_badges"),
+                Strings.t("a_show_storage"),
+                Strings.t("a_motion")
+        };
+        String[] badges = {
+                fitNames[prefs.getCoverFit()],
+                ratioNames[prefs.getCardRatio()],
+                sizeNames[prefs.getCardSize()],
+                themeNames[prefs.getTheme()],
+                "dynamic".equals(prefs.getAccentMode()) ? Strings.t("accent_dynamic") : prefs.getAccentMode(),
+                prefs.isBackdropEnabled() ? Strings.t("on") : Strings.t("off"),
+                prefs.isShowBadges() ? Strings.t("on") : Strings.t("off"),
+                prefs.isShowStorage() ? Strings.t("on") : Strings.t("off"),
+                motionNames[prefs.getMotionMode()]
+        };
+        Models.Panel parent = panel;
+        panel = new Models.Panel(Strings.t("s_appearance"), null, entries, badges, i -> {
+            switch (i) {
+                case 0: prefs.setCoverFit((prefs.getCoverFit() + 1) % 3); panel = parent; openAppearancePanel(); break;
+                case 1: prefs.setCardRatio((prefs.getCardRatio() + 1) % 3); panel = parent; openAppearancePanel(); break;
+                case 2: prefs.setCardSize((prefs.getCardSize() + 1) % 3); panel = parent; openAppearancePanel(); break;
+                case 3: prefs.setTheme((prefs.getTheme() + 1) % 3); panel = parent; openAppearancePanel(); break;
+                case 4: openAccentPanel(); break;
+                case 5: prefs.setBackdropEnabled(!prefs.isBackdropEnabled()); panel = parent; openAppearancePanel(); break;
+                case 6: prefs.setShowBadges(!prefs.isShowBadges()); panel = parent; openAppearancePanel(); break;
+                case 7: prefs.setShowStorage(!prefs.isShowStorage()); panel = parent; openAppearancePanel(); break;
+                case 8: prefs.setMotionMode((prefs.getMotionMode() + 1) % 3); panel = parent; openAppearancePanel(); break;
+            }
+        }, parent);
+    }
+
+    private void openAccentPanel() {
+        String[] labels = {
+                Strings.t("accent_dynamic"), Strings.t("accent_amber"), Strings.t("accent_mint"),
+                Strings.t("accent_sky"), Strings.t("accent_lavender"), Strings.t("accent_coral"), Strings.t("accent_hex")
+        };
+        String[] vals = { "dynamic", "#FFD373", "#78FFD2", "#79CAFF", "#BAA4FF", "#FF887F", null };
+        Models.Panel parent = panel;
+        panel = new Models.Panel(Strings.t("a_accent"), labels, i -> {
+            if (vals[i] == null) {
+                promptText(Strings.t("accent_hex"), "#FFD373", v -> {
+                    if (v != null && v.matches("#[0-9a-fA-F]{6}")) prefs.setAccentMode(v);
+                    view.triggerRedraw();
+                });
+            } else {
+                prefs.setAccentMode(vals[i]);
+                panel = parent;
+                view.triggerRedraw();
+            }
+        }, parent);
+    }
+
+    private void openControlsPanel() {
+        String[] sp = { Strings.t("speed_relaxed"), Strings.t("speed_normal"), Strings.t("speed_fast") };
+        Models.Panel parent = panel;
+        String[] entries = {
+                Strings.t("c_swap_ab"),
+                Strings.t("c_haptics"),
+                Strings.t("c_sfx"),
+                Strings.t("c_repeat"),
+                Strings.t("c_guide")
+        };
+        String[] badges = {
+                prefs.isSwapAB() ? Strings.t("on") : Strings.t("off"),
+                prefs.isHaptics() ? Strings.t("on") : Strings.t("off"),
+                prefs.isSfx() ? Strings.t("on") : Strings.t("off"),
+                sp[prefs.getRepeatSpeed()],
+                ""
+        };
+        panel = new Models.Panel(Strings.t("s_controls"), null, entries, badges, i -> {
+            if (i == 0) { prefs.setSwapAB(!prefs.isSwapAB()); panel = parent; openControlsPanel(); }
+            else if (i == 1) { prefs.setHaptics(!prefs.isHaptics()); panel = parent; openControlsPanel(); }
+            else if (i == 2) { prefs.setSfx(!prefs.isSfx()); panel = parent; openControlsPanel(); }
+            else if (i == 3) { prefs.setRepeatSpeed((prefs.getRepeatSpeed() + 1) % 3); panel = parent; openControlsPanel(); }
+            else showInfoDialog(Strings.t("c_guide"), Strings.t("guide_body"));
+        }, parent);
+    }
+
+    private void openBatchScrapePanel() {
+        List<String> list = new ArrayList<>();
+        if (scraper.isBatchRunning()) {
+            list.add(Strings.t("sc_batch_cancel"));
+        } else {
+            list.add(Strings.t("sc_batch_missing"));
+            list.add(Strings.t("sc_batch_all"));
+        }
+        panel = new Models.Panel(Strings.t("s_scrape_batch"), Strings.t("sc_sources_desc"),
+                list.toArray(new String[0]), null, i -> {
+            if (scraper.isBatchRunning()) {
+                scraper.cancelBatch();
+            } else {
+                scraper.fetchBatch(allGames, systems, i == 0);
+            }
+            panel = null;
+        }, panel);
+    }
+
+    private void openScraperSettingsPanel() {
+        Models.Panel parent = panel;
+        String[] entries = { Strings.t("sc_auto"), Strings.t("sc_sgdb_key") };
+        String[] badges = {
+                prefs.isAutoFetch() ? Strings.t("on") : Strings.t("off"),
+                prefs.getSgdbKey().isEmpty() ? Strings.t("off") : Strings.t("on")
+        };
+        panel = new Models.Panel(Strings.t("s_scrape_settings"), Strings.t("sc_sources_desc"), entries, badges, i -> {
+            if (i == 0) {
+                prefs.setAutoFetch(!prefs.isAutoFetch());
+                panel = parent;
+                openScraperSettingsPanel();
+            } else {
+                promptText(Strings.t("sc_sgdb_hint"), prefs.getSgdbKey(), v -> {
+                    prefs.setSgdbKey(v);
+                    showBanner(Strings.t("sc_sgdb_saved"), -1f, 1800);
+                });
+            }
+        }, parent);
+    }
+
+    @Override
+    public void onOpenSort() {
+        String[] entries = {
+                Strings.t("sort_title"), Strings.t("sort_recent"), Strings.t("sort_plays"),
+                Strings.t("sort_playtime"), Strings.t("sort_size"), Strings.t("sort_fav"), Strings.t("sort_system")
+        };
+        panel = new Models.Panel(Strings.t("sort"), entries, i -> {
+            prefs.setSortMode(i);
+            panel = null;
+            applyFilter();
+        }, null);
+        panel.at = prefs.getSortMode();
+        view.triggerRedraw();
+    }
+
+    private void openQuickFilterPanel() {
+        String[] entries = {
+                Strings.t("filter_all"), Strings.t("filter_fav"), Strings.t("filter_unplayed"),
+                Strings.t("filter_no_cover"), Strings.t("filter_duplicates")
+        };
+        panel = new Models.Panel(Strings.t("quick_filter"), entries, i -> {
+            quickFilter = i;
+            pos = 0;
+            panel = null;
+            applyFilter();
+        }, panel);
+        panel.at = quickFilter;
+    }
+
+    @Override
+    public void onOpenSearch() {
+        promptText(Strings.t("search"), searchQuery, v -> {
+            searchQuery = v == null ? "" : v.trim();
+            pos = 0;
+            applyFilter();
+        });
+    }
+
+    private void openCollectionsPanel() {
+        LinkedHashMap<String, Set<String>> cols = prefs.getCollections();
+        List<String> names = new ArrayList<>(cols.keySet());
+        String[] entries = new String[names.size() + 1];
+        entries[0] = "+ " + Strings.t("new_collection");
+        for (int i = 0; i < names.size(); i++) {
+            entries[i + 1] = names.get(i) + "  (" + cols.get(names.get(i)).size() + ")";
+        }
+        Models.Panel parent = panel;
+        panel = new Models.Panel(Strings.t("s_collections"), entries, i -> {
+            if (i == 0) {
+                promptText(Strings.t("collection_name"), "", v -> {
+                    if (v != null && !v.trim().isEmpty()) {
+                        LinkedHashMap<String, Set<String>> c2 = prefs.getCollections();
+                        c2.putIfAbsent(v.trim(), new LinkedHashSet<>());
+                        prefs.saveCollections(c2);
+                        rebuildTabs();
+                        showBanner(Strings.t("collection_created"), -1f, 1600);
+                        panel = parent;
+                        openCollectionsPanel();
+                    }
+                });
+            } else {
+                String colName = names.get(i - 1);
+                new AlertDialog.Builder(this)
+                        .setTitle(colName)
+                        .setMessage(Strings.t("delete_collection_q"))
+                        .setPositiveButton(Strings.t("delete"), (d, w) -> {
+                            LinkedHashMap<String, Set<String>> c2 = prefs.getCollections();
+                            c2.remove(colName);
+                            prefs.saveCollections(c2);
+                            rebuildTabs();
+                            applyFilter();
+                            panel = parent;
+                            openCollectionsPanel();
+                        })
+                        .setNegativeButton(Strings.t("cancel"), null)
+                        .show();
+            }
+        }, parent);
+    }
+
+    private void openDuplicatesPanel() {
+        List<Models.GameEntry> dups = new ArrayList<>();
+        for (Models.GameEntry g : allGames) {
+            if (g.isDuplicate && !g.hidden) dups.add(g);
+        }
+        if (dups.isEmpty()) {
+            showInfoDialog(Strings.t("s_duplicates"), Strings.t("dup_none"));
+            return;
+        }
+        String[] entries = new String[dups.size()];
+        String[] badges = new String[dups.size()];
+        for (int i = 0; i < dups.size(); i++) {
+            Models.GameEntry g = dups.get(i);
+            entries[i] = g.title;
+            badges[i] = g.source != null ? Registry.shortBadge(g.system, systems) : (g.pkg != null && g.pkg.length() > 14 ? g.pkg.substring(0, 14) : g.system);
+        }
+        panel = new Models.Panel(Strings.t("dup_header"), Strings.t("dup_tap_hide"), entries, badges, i -> {
+            Models.GameEntry g = dups.get(i);
+            g.hidden = true;
+            prefs.setHidden(g.id, true);
+            for (Models.GameEntry x : allGames) x.isDuplicate = false;
+            panel = null;
+            rescan();
+        }, panel);
+    }
+
+    private void openFocusPanel() {
+        Models.FocusAudit fa = Focus.audit(this, allGames);
+        String sub = fa.supported
+                ? ((fa.companionAlive ? Strings.t("f_connected") : Strings.t("f_waiting"))
+                    + " · " + (fa.missingGames.isEmpty() ? Strings.t("f_all_covered") : (Strings.t("f_missing_count") + fa.missingGames.size())))
+                : Strings.t("f_not_supported");
+        String[] entries = {
+                Strings.t("f_apply_direct"),
+                Strings.t("f_view_missing"),
+                Strings.t("f_export_script"),
+                Strings.t("f_toggle_auto")
+        };
+        Models.Panel parent = panel;
+        panel = new Models.Panel(Strings.t("s_focus"), sub, entries, null, i -> {
+            if (i == 0) {
+                if (!fa.supported) { showBanner(Strings.t("f_not_supported"), -1f, 2200); return; }
+                if (!Settings.System.canWrite(this)) {
+                    showBanner(Strings.t("f_apply_need_perm"), -1f, 2400);
+                    try {
+                        Intent intent = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                Uri.parse("package:" + getPackageName()));
+                        startActivity(intent);
+                    } catch (Exception ignored) {}
+                    return;
+                }
+                if (Focus.applyDirectly(this, allGames)) {
+                    showBanner(Strings.t("f_apply_ok"), -1f, 2200);
+                    panel = parent;
+                    openFocusPanel();
+                }
+            } else if (i == 1) {
+                String body = fa.missingGames.isEmpty() ? Strings.t("f_all_covered") : String.join("\n", fa.missingGames);
+                showInfoDialog(Strings.t("f_view_missing"), body);
+            } else if (i == 2) {
+                File f = Focus.exportCompanionScript(fa.missingGames);
+                if (f != null) showBanner(Strings.t("f_script_saved"), -1f, 2600);
+            } else {
+                prefs.setFocusAutoSync(!prefs.isFocusAutoSync());
+                if (prefs.isFocusAutoSync()) Focus.signal(this);
+                panel = parent;
+                openFocusPanel();
+            }
+        }, parent);
+    }
+
+    private void openSystemsPanel(String filter) {
+        List<String> keys = new ArrayList<>();
+        String q = filter == null ? "" : filter.trim().toLowerCase(Locale.US);
+        for (String k : systems.keySet()) {
+            if (q.isEmpty() || k.toLowerCase(Locale.US).contains(q)) keys.add(k);
+        }
+        String[] entries = new String[keys.size() + 1];
+        entries[0] = "⌕ " + Strings.t("sys_search");
+        for (int i = 0; i < keys.size(); i++) {
+            Models.SystemDef sd = systems.get(keys.get(i));
+            entries[i + 1] = sd.name + (sd.exts.isEmpty() ? "" : "  (" + String.join(" ", sd.exts) + ")");
+        }
+        Models.Panel parent = panel;
+        panel = new Models.Panel(Strings.t("s_systems"), String.valueOf(keys.size()), entries, null, i -> {
+            if (i == 0) {
+                promptText(Strings.t("sys_search"), filter, v -> {
+                    panel = parent;
+                    openSystemsPanel(v);
+                });
+            } else {
+                String sysName = keys.get(i - 1);
+                chooseEmulatorFor(null, sysName);
+            }
+        }, parent);
+    }
+
+    private void promptAddSystem() {
+        promptText(Strings.t("sys_name_hint"), "", name -> {
+            if (name == null || name.trim().isEmpty()) return;
+            promptText(Strings.t("sys_ext_hint"), "", exts -> {
+                prefs.saveCustomSystem(name.trim(), exts, "");
+                systems = prefs.getAllSystems();
+                showBanner(Strings.t("sys_saved"), -1f, 2000);
+                rescan();
+            });
+        });
+    }
+
+    private void openFolderBrowser(File dir) {
+        if (dir == null) {
+            List<File> vols = new ArrayList<>();
+            try {
+                StorageManager sm = (StorageManager) getSystemService(Context.STORAGE_SERVICE);
+                if (sm != null) {
+                    for (StorageVolume v : sm.getStorageVolumes()) {
+                        if (v.getDirectory() != null && v.getDirectory().exists()) vols.add(v.getDirectory());
+                    }
+                }
+            } catch (Exception ignored) {}
+            if (vols.isEmpty()) vols.add(Environment.getExternalStorageDirectory());
+            String[] names = new String[vols.size()];
+            for (int i = 0; i < vols.size(); i++) names[i] = vols.get(i).getAbsolutePath();
+            panel = new Models.Panel(Strings.t("s_add_folder"), names, i -> openFolderBrowser(vols.get(i)), panel);
+            return;
+        }
+        List<File> subDirs = new ArrayList<>();
+        File[] list = dir.listFiles();
+        if (list != null) {
+            for (File f : list) if (f.isDirectory() && !f.isHidden()) subDirs.add(f);
+            Collections.sort(subDirs, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        }
+        String[] entries = new String[subDirs.size() + 1];
+        entries[0] = Strings.t("folder_use");
+        for (int i = 0; i < subDirs.size(); i++) entries[i + 1] = subDirs.get(i).getName();
+        panel = new Models.Panel(dir.getName().isEmpty() ? dir.getAbsolutePath() : dir.getName(),
+                dir.getAbsolutePath(), entries, null, i -> {
+            if (i == 0) {
+                prefs.addExtraRoot(dir.getAbsolutePath());
+                showBanner(Strings.t("folder_added"), -1f, 1800);
+                panel = null;
+                rescan();
+            } else {
+                openFolderBrowser(subDirs.get(i - 1));
+            }
+        }, panel);
+    }
+
+    private void openManageFoldersPanel() {
+        List<String> roots = new ArrayList<>(prefs.getExtraRoots());
+        if (roots.isEmpty()) { showInfoDialog(Strings.t("s_manage_folders"), Strings.t("folder_none")); return; }
+        Models.Panel parent = panel;
+        panel = new Models.Panel(Strings.t("s_manage_folders"), roots.toArray(new String[0]), i -> {
+            prefs.removeExtraRoot(roots.get(i));
+            panel = null;
+            rescan();
+        }, parent);
+    }
+
+    private void openHiddenPanel() {
+        List<Models.GameEntry> hidden = new ArrayList<>();
+        for (Models.GameEntry g : allGames) if (g.hidden) hidden.add(g);
+        if (hidden.isEmpty()) { showInfoDialog(Strings.t("s_hidden"), Strings.t("hidden_none")); return; }
+        String[] entries = new String[hidden.size() + 1];
+        entries[0] = Strings.t("hidden_unhide_all");
+        for (int i = 0; i < hidden.size(); i++) entries[i + 1] = hidden.get(i).title;
+        panel = new Models.Panel(Strings.t("s_hidden"), entries, i -> {
+            if (i == 0) prefs.unhideAll();
+            else prefs.setHidden(hidden.get(i - 1).id, false);
+            panel = null;
+            rescan();
+        }, panel);
+    }
+
+    private void openBackupPanel() {
+        String[] entries = { Strings.t("b_export"), Strings.t("b_import") };
+        panel = new Models.Panel(Strings.t("s_backup"), Prefs.backupDir().getAbsolutePath(), entries, null, i -> {
+            if (i == 0) {
+                int n = prefs.exportBackup();
+                if (n >= 0) showBanner(Strings.t("b_export_ok") + n + Strings.t("b_covers_suffix"), -1f, 2600);
+                else showBanner(Strings.t("b_export_fail"), -1f, 2200);
+            } else {
+                int n = prefs.importBackup();
+                if (n >= 0) {
+                    images.clearAll();
+                    showBanner(Strings.t("b_import_ok") + n + Strings.t("b_covers_suffix"), -1f, 2600);
+                    panel = null;
+                    rescan();
+                } else showBanner(Strings.t("b_import_fail"), -1f, 2200);
+            }
+        }, panel);
+    }
+
+    private void openHomeChooser() {
+        try {
+            showBanner(Strings.t("launcher_desc"), -1f, 2200);
+            Intent i = new Intent(Settings.ACTION_HOME_SETTINGS);
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                Intent i = new Intent(Intent.ACTION_MAIN);
+                i.addCategory(Intent.CATEGORY_HOME);
+                startActivity(Intent.createChooser(i, "Orbit"));
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void requestAllFilesPermission() {
+        try {
+            Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            } catch (Exception ignored) {}
+        }
+    }
+
+    // --- Game Details Panel (Y button) ---
+    @Override
+    public void onOpenDetails() {
+        Models.GameEntry g = currentGame();
+        if (g == null) return;
+        String sub = g.system + (g.size > 0 ? " · " + android.text.format.Formatter.formatShortFileSize(this, g.size) : "")
+                + (g.playtimeMs >= 60_000L ? " · " + Strings.formatDuration(g.playtimeMs) : "");
+
+        List<String> list = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+
+        list.add(Strings.t("d_play")); acts.add(() -> { panel = null; onLaunchCurrent(); });
+        list.add(Strings.t("d_fetch_online")); acts.add(() -> { panel = null; scraper.fetchOne(g, systems, true); showBanner(g.title + "…", -1f, 1500); });
+        list.add(Strings.t("d_wiki_query")); acts.add(() -> promptText(Strings.t("d_wiki_query"), Registry.wikiQueryFor(g), v -> {
+            prefs.setWikiOverride(g.id, v);
+            g.wikiTitle = v;
+            scraper.fetchOne(g, systems, true);
+        }));
+        list.add(Strings.t("d_local_cover")); acts.add(() -> pickLocalCover(g));
+        list.add(Strings.t("d_reset_cover")); acts.add(() -> {
+            File f = images.coverFileFor(g);
+            if (f.exists()) f.delete();
+            g.hasCover = false;
+            images.evict(g);
+            view.triggerRedraw();
+        });
+        list.add(Strings.t("d_framing")); acts.add(() -> {
+            String[] opts = { Strings.t("auto"), Strings.t("fit_smart"), Strings.t("fit_contain"), Strings.t("fit_fill") };
+            panel = new Models.Panel(Strings.t("d_framing"), opts, idx -> {
+                prefs.setGameCoverFit(g.id, idx - 1);
+                panel = null;
+                view.triggerRedraw();
+            }, panel);
+        });
+        list.add(Strings.t("d_collection")); acts.add(() -> openGameCollectionsPanel(g));
+        list.add(Strings.t("d_edit_title")); acts.add(() -> promptText(Strings.t("d_edit_title"), g.title, v -> {
+            if (v != null && !v.trim().isEmpty()) {
+                prefs.setTitleOverride(g.id, v.trim());
+                g.title = v.trim();
+                applyFilter();
+            }
+        }));
+        list.add(Strings.t("d_edit_desc")); acts.add(() -> promptText(Strings.t("d_edit_desc"), g.desc, v -> {
+            prefs.setDescOverride(g.id, v);
+            g.desc = v;
+            view.triggerRedraw();
+        }));
+        list.add(Strings.t("d_change_system")); acts.add(() -> chooseSystemFor(g));
+        if (g.source != null) {
+            list.add(Strings.t("d_emulator")); acts.add(() -> chooseEmulatorFor(g, g.system));
+        } else {
+            list.add(Strings.t("d_custom_activity")); acts.add(() -> promptText(Strings.t("d_activity_hint"), prefs.getCustomActivity(g.id), v -> prefs.setCustomActivity(g.id, v)));
+        }
+        if (Models.SYS_NUP.equals(g.system) || Registry.PEANUTS_PKG.equals(g.pkg)) {
+            list.add(Strings.t("d_peanuts")); acts.add(() -> openPeanutsPanel(g));
+        }
+        if (g.plays > 0 || g.playtimeMs > 0) {
+            list.add(Strings.t("d_reset_stats")); acts.add(() -> {
+                prefs.resetStats(g.id);
+                g.plays = 0; g.lastPlayed = 0; g.playtimeMs = 0;
+                view.triggerRedraw();
+            });
+        }
+        list.add(g.hidden ? Strings.t("d_unhide") : Strings.t("d_hide"));
+        acts.add(() -> {
+            g.hidden = !g.hidden;
+            prefs.setHidden(g.id, g.hidden);
+            panel = null;
+            applyFilter();
+        });
+
+        panel = new Models.Panel(g.title, sub, list.toArray(new String[0]), null, i -> acts.get(i).run(), null);
+        view.triggerRedraw();
+    }
+
+    private void openGameCollectionsPanel(Models.GameEntry g) {
+        LinkedHashMap<String, Set<String>> cols = prefs.getCollections();
+        List<String> names = new ArrayList<>(cols.keySet());
+        String[] entries = new String[names.size() + 1];
+        String[] badges = new String[names.size() + 1];
+        entries[0] = "+ " + Strings.t("new_collection");
+        badges[0] = "";
+        for (int i = 0; i < names.size(); i++) {
+            entries[i + 1] = names.get(i);
+            badges[i + 1] = cols.get(names.get(i)).contains(g.id) ? "✓" : "";
+        }
+        Models.Panel parent = panel;
+        panel = new Models.Panel(Strings.t("d_collection"), null, entries, badges, i -> {
+            if (i == 0) {
+                promptText(Strings.t("collection_name"), "", v -> {
+                    if (v != null && !v.trim().isEmpty()) {
+                        LinkedHashMap<String, Set<String>> c2 = prefs.getCollections();
+                        Set<String> set = c2.computeIfAbsent(v.trim(), k -> new LinkedHashSet<>());
+                        set.add(g.id);
+                        prefs.saveCollections(c2);
+                        rebuildTabs();
+                        panel = parent;
+                        openGameCollectionsPanel(g);
+                    }
+                });
+            } else {
+                String n = names.get(i - 1);
+                Set<String> set = cols.get(n);
+                if (set.contains(g.id)) set.remove(g.id);
+                else set.add(g.id);
+                prefs.saveCollections(cols);
+                panel = parent;
+                openGameCollectionsPanel(g);
+            }
+        }, parent);
+    }
+
+    private void openPeanutsPanel(Models.GameEntry g) {
+        Models.Panel parent = panel;
+        String[] entries = {
+                Strings.t("d_peanut_id"),
+                Strings.t("d_peanut_mode")
+        };
+        String[] badges = {
+                g.titleId != null ? g.titleId : "—",
+                prefs.isPeanutAppOnly(g.id) ? Strings.t("d_peanut_app") : Strings.t("d_peanut_auto")
+        };
+        panel = new Models.Panel(Strings.t("d_peanuts"), null, entries, badges, i -> {
+            if (i == 0) {
+                promptText(Strings.t("d_peanut_id"), g.titleId, v -> {
+                    prefs.setPeanutId(g.id, v);
+                    g.titleId = v;
+                    view.triggerRedraw();
+                });
+            } else {
+                prefs.setPeanutAppOnly(g.id, !prefs.isPeanutAppOnly(g.id));
+                panel = parent;
+                openPeanutsPanel(g);
+            }
+        }, parent);
+    }
+
+    private void chooseSystemFor(Models.GameEntry g) {
+        List<String> keys = new ArrayList<>(systems.keySet());
+        panel = new Models.Panel(Strings.t("d_change_system"), keys.toArray(new String[0]), i -> {
+            String sys = keys.get(i);
+            prefs.setSystemOverride(g.id, sys);
+            g.system = sys;
+            rebuildTabs();
+            applyFilter();
+            panel = null;
+        }, panel);
+    }
+
+    private void chooseEmulatorFor(Models.GameEntry g, String sysName) {
+        PackageManager pm = getPackageManager();
+        Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> apps = pm.queryIntentActivities(main, 0);
+        Collections.sort(apps, new ResolveInfo.DisplayNameComparator(pm));
+        List<String> labels = new ArrayList<>();
+        List<String> pkgs = new ArrayList<>();
+        for (ResolveInfo ri : apps) {
+            String pkg = ri.activityInfo.packageName;
+            if (getPackageName().equals(pkg)) continue;
+            String lbl = String.valueOf(ri.loadLabel(pm));
+            labels.add(lbl);
+            pkgs.add(pkg);
+        }
+        panel = new Models.Panel(g != null ? Strings.t("d_emulator") : (Strings.t("d_sys_emulator") + sysName),
+                labels.toArray(new String[0]), i -> {
+            String p = pkgs.get(i);
+            if (g != null) {
+                prefs.setGameEmulator(g.id, p);
+                g.pkg = p;
+            } else {
+                prefs.setSystemEmulator(sysName, p);
+            }
+            panel = null;
+            showBanner(labels.get(i), -1f, 1600);
+        }, panel);
+    }
+
+    private void pickLocalCover(Models.GameEntry g) {
+        coverPickTarget = g;
+        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+        i.setType("image/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        try {
+            startActivityForResult(Intent.createChooser(i, Strings.t("d_local_cover")), REQ_PICK_COVER);
+        } catch (Exception e) {
+            showBanner(Strings.t("d_cover_failed"), -1f, 1800);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_PICK_COVER && res == RESULT_OK && data != null && data.getData() != null && coverPickTarget != null) {
+            Uri uri = data.getData();
+            Models.GameEntry g = coverPickTarget;
+            File dst = images.coverFileFor(g);
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 FileOutputStream out = new FileOutputStream(dst)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                g.hasCover = true;
+                g.metaSource = "Local";
+                prefs.setMetaSource(g.id, "Local");
+                images.evict(g);
+                showBanner(Strings.t("d_cover_saved"), -1f, 1600);
+                view.triggerRedraw();
+            } catch (Exception e) {
+                showBanner(Strings.t("d_cover_failed"), -1f, 1800);
+            }
+        }
+    }
+
+    private int countDuplicates() {
+        int c = 0;
+        for (Models.GameEntry g : allGames) if (g.isDuplicate && !g.hidden) c++;
+        return c;
+    }
+
+    private void promptText(String title, String initial, Models.Edit cb) {
+        EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setText(initial == null ? "" : initial);
+        et.selectAll();
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(et)
+                .setPositiveButton(Strings.t("save"), (d, w) -> cb.edit(et.getText().toString()))
+                .setNegativeButton(Strings.t("cancel"), null)
+                .show();
+    }
+
+    private void showInfoDialog(String title, String body) {
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(body)
+                .setPositiveButton(Strings.t("close"), null)
+                .show();
+    }
+}
