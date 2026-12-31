@@ -90,8 +90,8 @@ public final class Launcher {
         }
         if (emu == null || emu.isEmpty()) return null;
 
-        // Peanuts .nup bridge
-        if (Models.SYS_NUP.equals(g.system) || Registry.PEANUTS_PKG.equals(emu)) {
+        // Peanuts .nup bridge (always launches .nup via Peanuts even when categorized under Switch!)
+        if (rom.getName().toLowerCase().endsWith(".nup") || Models.SYS_NUP.equals(g.system) || Registry.PEANUTS_PKG.equals(emu)) {
             if (prefs.isPeanutAppOnly(g.id)) return pm.getLaunchIntentForPackage(Registry.PEANUTS_PKG);
             Uri uri = Bridge.uriFor(rom);
             Intent i = new Intent(Intent.ACTION_VIEW);

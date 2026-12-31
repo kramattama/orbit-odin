@@ -98,7 +98,9 @@ public final class Scanner {
             String sysOverride = prefs.getSystemOverride(pkg);
             String system;
             if (sysOverride != null && !sysOverride.isEmpty()) {
-                system = sysOverride;
+                system = Models.SYS_NUP.equals(sysOverride) ? "Switch" : sysOverride;
+            } else if (Registry.PEANUTS_PKG.equals(pkg)) {
+                system = "Switch";
             } else if (Registry.EMU_PATTERN.matcher(pkg).find() || Registry.EMU_PATTERN.matcher(rawLabel).find()) {
                 system = Models.SYS_EMULATOR;
             } else if (ai.category == ApplicationInfo.CATEGORY_GAME
@@ -219,7 +221,7 @@ public final class Scanner {
             String titleId = extractTitleId(f.getAbsolutePath());
             String sysOverride = prefs.getSystemOverride(id);
             String system = (sysOverride != null && !sysOverride.isEmpty())
-                    ? sysOverride
+                    ? (Models.SYS_NUP.equals(sysOverride) ? "Switch" : sysOverride)
                     : detectRomSystem(f, ext, candidates, systems);
 
             // For .7z/.zip that aren't recognized as Arcade/Naomi, skip noisy generic downloads
@@ -250,15 +252,17 @@ public final class Scanner {
                 }
             }
 
-            // Auto-choose first installed emulator for this system if none manually assigned
+            // Auto-choose emulator: .nup files always default to Peanuts Native!
             Models.SystemDef sd = systems.get(system);
-            if (sd != null) {
-                String savedEmu = prefs.getGameEmulator(id);
-                if (savedEmu == null || savedEmu.isEmpty()) {
-                    savedEmu = prefs.getSystemEmulator(system);
-                }
-                if (savedEmu != null && !savedEmu.isEmpty()) {
-                    g.pkg = savedEmu;
+            String savedEmu = prefs.getGameEmulator(id);
+            if (savedEmu != null && !savedEmu.isEmpty()) {
+                g.pkg = savedEmu;
+            } else if ("nup".equals(ext)) {
+                g.pkg = Registry.PEANUTS_PKG;
+            } else if (sd != null) {
+                String sysEmu = prefs.getSystemEmulator(system);
+                if (sysEmu != null && !sysEmu.isEmpty()) {
+                    g.pkg = sysEmu;
                 } else {
                     for (String emu : sd.emulators) {
                         if (isInstalled(emu)) {
@@ -275,7 +279,7 @@ public final class Scanner {
     }
 
     private String detectRomSystem(File f, String ext, List<String> candidates, Map<String, Models.SystemDef> systems) {
-        if ("nup".equals(ext)) return Models.SYS_NUP;
+        if ("nup".equals(ext)) return "Switch";
         if (candidates.size() == 1) return candidates.get(0);
 
         // Folder hint check (handles trailing spaces like "/pokemon /" cleanly!)

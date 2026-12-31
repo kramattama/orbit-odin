@@ -220,8 +220,8 @@ public final class Registry {
         add(m, "PSP", "PSP", "cso iso pbp zso",
                 "org.ppsspp.ppsspp org.ppsspp.ppssppgold",
                 "Sony - PlayStation Portable", "PSP");
-        add(m, "Switch", "SW", "nsp xci nsz xcz",
-                "dev.eden.eden_emulator.nightly dev.eden.eden_emulator org.yuzu.yuzu_emu org.sudachi.sudachi_emu",
+        add(m, "Switch", "SW", "nsp xci nsz xcz nup",
+                "dev.eden.eden_emulator.nightly dev.eden.eden_emulator org.yuzu.yuzu_emu org.sudachi.sudachi_emu " + PEANUTS_PKG,
                 "Nintendo - Switch", "SW");
         add(m, "3DS", "3DS", "3ds cci cxi",
                 "io.github.lime3ds.android org.azahar_emu.azahar io.github.azahar_emu.azahar org.citra.citra_emu",
@@ -235,9 +235,6 @@ public final class Registry {
         add(m, "Wii U", "WIIU", "wua wud wux rpx",
                 "info.cemu.cemu",
                 "Nintendo - Wii U", "WIIU");
-        add(m, "NUP", "NUP", "nup",
-                PEANUTS_PKG,
-                "Nintendo - Switch", "SW");
         add(m, "PS1", "PS1", "cue m3u chd pbp iso",
                 "com.github.stenzek.duckstation com.epsxe.ePSXe",
                 "Sony - PlayStation", "PS1");
