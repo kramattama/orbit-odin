@@ -119,8 +119,11 @@ public final class Prefs {
     public boolean isHaptics() { return sp.getBoolean("haptics", true); }
     public void setHaptics(boolean b) { sp.edit().putBoolean("haptics", b).apply(); }
 
-    public boolean isSfx() { return sp.getBoolean("sfx", false); }
+    public boolean isSfx() { return sp.getBoolean("sfx", true); }
     public void setSfx(boolean b) { sp.edit().putBoolean("sfx", b).apply(); }
+
+    public int getSfxVolume() { return sp.getInt("sfxVol", 1); } // 0 low, 1 medium, 2 high
+    public void setSfxVolume(int v) { sp.edit().putInt("sfxVol", v).apply(); }
 
     public int getRepeatSpeed() { return sp.getInt("repeatSpeed", 1); } // 0 relaxed, 1 normal, 2 fast
     public void setRepeatSpeed(int v) { sp.edit().putInt("repeatSpeed", v).apply(); }
@@ -309,9 +312,14 @@ public final class Prefs {
         } catch (Exception ignored) {}
     }
 
-    // Focus helper prefs
+    // Focus helper & OTA update prefs
     public boolean isFocusAutoSync() { return sp.getBoolean("focusAutoSync", true); }
     public void setFocusAutoSync(boolean b) { sp.edit().putBoolean("focusAutoSync", b).apply(); }
+
+    public boolean isOtaAutoCheck() { return sp.getBoolean("otaAutoCheck", true); }
+    public void setOtaAutoCheck(boolean b) { sp.edit().putBoolean("otaAutoCheck", b).apply(); }
+    public long getLastOtaCheck() { return sp.getLong("lastOtaCheck", 0L); }
+    public void setLastOtaCheck(long t) { sp.edit().putLong("lastOtaCheck", t).apply(); }
 
     public File coversDir() {
         File dir = new File(ctx.getExternalFilesDir(null), "covers");

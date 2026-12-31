@@ -43,8 +43,16 @@ public final class Bridge extends ContentProvider {
         String name = f.getName().toLowerCase();
         if (!name.endsWith(".nup") && !name.endsWith(".nsp") && !name.endsWith(".xci")
                 && !name.endsWith(".iso") && !name.endsWith(".chd") && !name.endsWith(".cso")
-                && !name.endsWith(".rvz") && !name.endsWith(".3ds") && !name.endsWith(".cci")) {
+                && !name.endsWith(".rvz") && !name.endsWith(".3ds") && !name.endsWith(".cci")
+                && !name.endsWith(".apk")) {
             return null;
+        }
+        // Only serve .apk files from Orbit's own cache/ota folder
+        if (name.endsWith(".apk")) {
+            File otaDir = getContext() != null ? new File(getContext().getExternalCacheDir(), "ota") : null;
+            if (otaDir == null || !f.getAbsolutePath().startsWith(otaDir.getAbsolutePath())) {
+                return null;
+            }
         }
         return f;
     }
@@ -73,6 +81,9 @@ public final class Bridge extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
+        if (uri != null && uri.toString().toLowerCase().endsWith(".apk")) {
+            return "application/vnd.android.package-archive";
+        }
         return "application/octet-stream";
     }
 

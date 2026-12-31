@@ -118,6 +118,16 @@ public final class Strings {
         p("s_hidden", "Hidden items", "Item tersembunyi");
         p("s_backup", "Backup & restore", "Cadangkan & pulihkan");
         p("s_launcher", "Default home launcher", "Launcher utama (Home)");
+        p("s_ota", "Check for updates (OTA)", "Cek pembaruan (OTA)");
+        p("s_ota_auto", "Auto-check updates", "Cek update otomatis");
+        p("ota_checking", "Checking GitHub for updates…", "Memeriksa pembaruan di GitHub…");
+        p("ota_uptodate", "Orbit is up to date · v", "Orbit sudah terbaru · v");
+        p("ota_available", "Update available: v", "Pembaruan tersedia: v");
+        p("ota_downloading", "Downloading update", "Mengunduh pembaruan");
+        p("ota_install_now", "Download & Install", "Unduh & Pasang");
+        p("ota_later", "Later", "Nanti");
+        p("ota_need_perm", "Allow 'Install unknown apps' for Orbit", "Izinkan 'Pasang aplikasi tidak dikenal' untuk Orbit");
+        p("ota_failed", "Update check failed", "Gagal memeriksa pembaruan");
         p("s_about", "About & data", "Tentang & data");
         p("s_permission", "Enable file access", "Aktifkan akses file");
 
@@ -157,7 +167,11 @@ public final class Strings {
         // Controls
         p("c_swap_ab", "Swap A and B buttons", "Tukar tombol A dan B");
         p("c_haptics", "D-pad haptic feedback", "Getaran halus D-pad");
-        p("c_sfx", "UI click sounds", "Suara klik UI");
+        p("c_sfx", "UI sound effects", "Efek suara UI");
+        p("c_sfx_vol", "Sound volume", "Volume suara");
+        p("vol_low", "Soft", "Pelan");
+        p("vol_med", "Medium", "Sedang");
+        p("vol_high", "Loud", "Kencang");
         p("c_repeat", "Hold repeat speed", "Kecepatan tahan");
         p("speed_relaxed", "Relaxed", "Santai");
         p("speed_normal", "Normal", "Normal");

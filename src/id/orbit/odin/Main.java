@@ -59,6 +59,9 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
     private ImageStore images;
     private Scanner scanner;
     private Scraper scraper;
+    private Sfx sfx;
+    private OtaUpdater ota;
+    private OtaUpdater.ReleaseInfo pendingUpdate = null;
     private OrbitView view;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newSingleThreadExecutor();
@@ -117,6 +120,8 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         });
         scanner = new Scanner(this, prefs);
         scraper = new Scraper(this, prefs, images, this);
+        sfx = new Sfx(prefs);
+        ota = new OtaUpdater(this);
 
         view = new OrbitView(this, this);
         setContentView(view);
@@ -130,6 +135,19 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         registerReceiver(pkgReceiver, f);
 
         rescan();
+
+        // Silent background OTA check at most once every 12 hours
+        if (prefs.isOtaAutoCheck() && (System.currentTimeMillis() - prefs.getLastOtaCheck()) > 12 * 3600_000L) {
+            prefs.setLastOtaCheck(System.currentTimeMillis());
+            ota.checkForUpdates((latest, newer, err) -> {
+                if (newer && latest != null) {
+                    ui.post(() -> {
+                        pendingUpdate = latest;
+                        showBanner(Strings.t("ota_available") + latest.version, -1f, 3800);
+                    });
+                }
+            });
+        }
     }
 
     @Override
@@ -159,6 +177,8 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         ui.removeCallbacksAndMessages(null);
         scraper.shutdown();
         images.shutdown();
+        if (sfx != null) sfx.shutdown();
+        if (ota != null) ota.shutdown();
         bg.shutdownNow();
     }
 
@@ -184,12 +204,13 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         if (prefs.isHaptics()) {
             view.performHapticFeedback(click ? HapticFeedbackConstants.VIRTUAL_KEY : HapticFeedbackConstants.CLOCK_TICK);
         }
-        if (prefs.isSfx()) {
-            try {
-                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-                if (am != null) am.playSoundEffect(click ? AudioManager.FX_KEY_CLICK : AudioManager.FX_FOCUS_NAVIGATION_RIGHT);
-            } catch (Exception ignored) {}
+        if (sfx != null) {
+            sfx.play(click ? Sfx.SELECT : Sfx.NAV);
         }
+    }
+
+    private void sfxPlay(int id) {
+        if (sfx != null) sfx.play(id);
     }
 
     private long repeatIntervalMs() {
@@ -373,7 +394,8 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         tabFocus = false;
         applyFilter();
         view.snapScroll();
-        feedback(false);
+        sfxPlay(Sfx.TAB);
+        if (prefs.isHaptics()) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
     }
 
     @Override public void onSelectGame(int index, boolean launchIfSame) {
@@ -391,7 +413,8 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
     @Override public void onLaunchCurrent() {
         Models.GameEntry g = currentGame();
         if (g == null) return;
-        feedback(true);
+        sfxPlay(Sfx.LAUNCH);
+        if (prefs.isHaptics()) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         Launcher.launch(this, prefs, g, systems);
     }
 
@@ -401,14 +424,16 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         g.favorite = !g.favorite;
         prefs.setFavorite(g.id, g.favorite);
         showBanner(Strings.t(g.favorite ? "fav_added" : "fav_removed"), -1f, 1500);
-        feedback(true);
+        sfxPlay(g.favorite ? Sfx.FAV_ON : Sfx.FAV_OFF);
+        if (prefs.isHaptics()) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         if (Models.TAB_FAV.equals(currentTab) || quickFilter == QUICK_FAV) applyFilter();
         else view.triggerRedraw();
     }
 
     @Override public void onToggleGrid() {
         prefs.setGridView(!prefs.isGridView());
-        feedback(false);
+        sfxPlay(Sfx.TOGGLE);
+        if (prefs.isHaptics()) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         view.triggerRedraw();
     }
 
@@ -423,7 +448,8 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
     @Override public void onPanelBack() {
         if (panel != null) {
             panel = panel.parent;
-            feedback(false);
+            sfxPlay(Sfx.BACK);
+            if (prefs.isHaptics()) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             view.triggerRedraw();
         }
     }
@@ -670,6 +696,7 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 Strings.t("s_hidden"),
                 Strings.t("s_backup"),
                 Strings.t("s_launcher"),
+                Strings.t("s_ota"),
                 Strings.t("s_about"),
                 Strings.t("s_permission")
         };
@@ -684,10 +711,13 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 String.valueOf(prefs.getExtraRoots().size()),
                 prefs.isShowSystemApps() ? Strings.t("on") : Strings.t("off"),
                 String.valueOf(hiddenCount),
-                "", "", "",
+                "", "",
+                pendingUpdate != null ? ("v" + pendingUpdate.version) : ("v" + ota.currentVersion()),
+                "",
                 Environment.isExternalStorageManager() ? "OK" : "!"
         };
-        panel = new Models.Panel(Strings.t("settings"), "Orbit 2.1", entries, badges, idx -> {
+        sfxPlay(Sfx.PANEL_OPEN);
+        panel = new Models.Panel(Strings.t("settings"), "Orbit v" + ota.currentVersion(), entries, badges, idx -> {
             switch (idx) {
                 case 0: openLanguagePanel(); break;
                 case 1: openAppearancePanel(); break;
@@ -707,8 +737,9 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 case 15: openHiddenPanel(); break;
                 case 16: openBackupPanel(); break;
                 case 17: openHomeChooser(); break;
-                case 18: showInfoDialog(Strings.t("s_about"), Strings.t("about_body")); break;
-                case 19: requestAllFilesPermission(); break;
+                case 18: openOtaPanel(); break;
+                case 19: showInfoDialog(Strings.t("s_about"), Strings.t("about_body")); break;
+                case 20: requestAllFilesPermission(); break;
             }
         }, null);
         view.triggerRedraw();
@@ -795,11 +826,13 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
 
     private void openControlsPanel() {
         String[] sp = { Strings.t("speed_relaxed"), Strings.t("speed_normal"), Strings.t("speed_fast") };
+        String[] vols = { Strings.t("vol_low"), Strings.t("vol_med"), Strings.t("vol_high") };
         Models.Panel parent = panel;
         String[] entries = {
                 Strings.t("c_swap_ab"),
                 Strings.t("c_haptics"),
                 Strings.t("c_sfx"),
+                Strings.t("c_sfx_vol"),
                 Strings.t("c_repeat"),
                 Strings.t("c_guide")
         };
@@ -807,16 +840,95 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 prefs.isSwapAB() ? Strings.t("on") : Strings.t("off"),
                 prefs.isHaptics() ? Strings.t("on") : Strings.t("off"),
                 prefs.isSfx() ? Strings.t("on") : Strings.t("off"),
+                vols[Math.max(0, Math.min(2, prefs.getSfxVolume()))],
                 sp[prefs.getRepeatSpeed()],
                 ""
         };
         panel = new Models.Panel(Strings.t("s_controls"), null, entries, badges, i -> {
-            if (i == 0) { prefs.setSwapAB(!prefs.isSwapAB()); panel = parent; openControlsPanel(); }
-            else if (i == 1) { prefs.setHaptics(!prefs.isHaptics()); panel = parent; openControlsPanel(); }
-            else if (i == 2) { prefs.setSfx(!prefs.isSfx()); panel = parent; openControlsPanel(); }
-            else if (i == 3) { prefs.setRepeatSpeed((prefs.getRepeatSpeed() + 1) % 3); panel = parent; openControlsPanel(); }
+            if (i == 0) { prefs.setSwapAB(!prefs.isSwapAB()); sfxPlay(Sfx.TOGGLE); panel = parent; openControlsPanel(); }
+            else if (i == 1) { prefs.setHaptics(!prefs.isHaptics()); sfxPlay(Sfx.TOGGLE); panel = parent; openControlsPanel(); }
+            else if (i == 2) { prefs.setSfx(!prefs.isSfx()); if (prefs.isSfx()) sfxPlay(Sfx.TOGGLE); panel = parent; openControlsPanel(); }
+            else if (i == 3) { prefs.setSfxVolume((prefs.getSfxVolume() + 1) % 3); sfxPlay(Sfx.SELECT); panel = parent; openControlsPanel(); }
+            else if (i == 4) { prefs.setRepeatSpeed((prefs.getRepeatSpeed() + 1) % 3); sfxPlay(Sfx.TOGGLE); panel = parent; openControlsPanel(); }
             else showInfoDialog(Strings.t("c_guide"), Strings.t("guide_body"));
         }, parent);
+    }
+
+    private void openOtaPanel() {
+        Models.Panel parent = panel;
+        String curVer = ota.currentVersion();
+        String sub = "github.com/" + OtaUpdater.REPO + " · v" + curVer;
+        String[] entries = {
+                Strings.t("s_ota"),
+                Strings.t("s_ota_auto")
+        };
+        String[] badges = {
+                pendingUpdate != null ? ("v" + pendingUpdate.version) : "",
+                prefs.isOtaAutoCheck() ? Strings.t("on") : Strings.t("off")
+        };
+        panel = new Models.Panel(Strings.t("s_ota"), sub, entries, badges, i -> {
+            if (i == 0) {
+                panel = null;
+                showBanner(Strings.t("ota_checking"), -1f, 0);
+                ota.checkForUpdates((latest, newer, err) -> ui.post(() -> {
+                    prefs.setLastOtaCheck(System.currentTimeMillis());
+                    if (err != null) {
+                        showBanner(Strings.t("ota_failed") + " (" + err + ")", -1f, 2800);
+                        return;
+                    }
+                    if (!newer || latest == null) {
+                        pendingUpdate = null;
+                        sfxPlay(Sfx.SELECT);
+                        showBanner(Strings.t("ota_uptodate") + curVer, -1f, 2400);
+                        return;
+                    }
+                    pendingUpdate = latest;
+                    sfxPlay(Sfx.FAV_ON);
+                    showOtaDialog(latest);
+                }));
+            } else {
+                prefs.setOtaAutoCheck(!prefs.isOtaAutoCheck());
+                sfxPlay(Sfx.TOGGLE);
+                panel = parent;
+                openOtaPanel();
+            }
+        }, parent);
+    }
+
+    private void showOtaDialog(OtaUpdater.ReleaseInfo info) {
+        String msg = (info.notes == null || info.notes.isEmpty())
+                ? (Strings.t("ota_available") + info.version)
+                : info.notes;
+        new AlertDialog.Builder(this)
+                .setTitle(Strings.t("ota_available") + info.version)
+                .setMessage(msg)
+                .setPositiveButton(Strings.t("ota_install_now"), (d, w) -> startOtaInstall(info))
+                .setNegativeButton(Strings.t("ota_later"), null)
+                .show();
+    }
+
+    private void startOtaInstall(OtaUpdater.ReleaseInfo info) {
+        if (!ota.canInstallPackages()) {
+            showBanner(Strings.t("ota_need_perm"), -1f, 3200);
+            ota.openInstallPermission(this);
+            return;
+        }
+        showBanner(Strings.t("ota_downloading") + " 0%", 0f, 0);
+        ota.downloadApk(info, new OtaUpdater.DownloadCallback() {
+            @Override public void onProgress(float progress, String label) {
+                ui.post(() -> showBanner(label, progress, 0));
+            }
+            @Override public void onDone(File apkFile, String error) {
+                ui.post(() -> {
+                    if (apkFile == null) {
+                        showBanner(Strings.t("ota_failed") + (error != null ? " (" + error + ")" : ""), -1f, 2800);
+                        return;
+                    }
+                    showBanner(null, -1f, 0);
+                    ota.installApk(Main.this, apkFile);
+                });
+            }
+        });
     }
 
     private void openBatchScrapePanel() {
