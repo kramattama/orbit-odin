@@ -65,12 +65,11 @@ public final class Prefs {
 
     public SharedPreferences raw() { return sp; }
 
-    // Language (default English!)
+    // Language (default English! Supports en, id, ms, es, ja)
     public String getLanguage() { return sp.getString("lang", Strings.LANG_EN); }
     public void setLanguage(String code) {
-        String v = Strings.LANG_ID.equals(code) ? Strings.LANG_ID : Strings.LANG_EN;
-        sp.edit().putString("lang", v).apply();
-        Strings.setLanguage(v);
+        sp.edit().putString("lang", Strings.normalizeLang(code)).apply();
+        Strings.setLanguage(code);
     }
 
     // Appearance & Layout
@@ -378,6 +377,74 @@ public final class Prefs {
     public void setRaKey(String k) { putOrRemove("raKey", k); }
     public String getRaBadge(String id) { return sp.getString("ra@" + id, null); }
     public void setRaBadge(String id, String badge) { putOrRemove("ra@" + id, badge); }
+
+    // v3.0 Smart Library, Layout, Backup, Metadata & Remap
+    public boolean isMergeDuplicates() { return sp.getBoolean("mergeDup", true); }
+    public void setMergeDuplicates(boolean b) { sp.edit().putBoolean("mergeDup", b).apply(); }
+    public boolean isGamesOnlyAll() { return sp.getBoolean("gamesOnlyAll", true); }
+    public void setGamesOnlyAll(boolean b) { sp.edit().putBoolean("gamesOnlyAll", b).apply(); }
+    public int getHeroLayout() { return sp.getInt("heroLayout", ThemeEngine.LAYOUT_CLASSIC); }
+    public void setHeroLayout(int v) { sp.edit().putInt("heroLayout", v).apply(); }
+    public boolean isAutoBackup() { return sp.getBoolean("autoBackup", true); }
+    public void setAutoBackup(boolean b) { sp.edit().putBoolean("autoBackup", b).apply(); }
+    public long getLastAutoBackup() { return sp.getLong("lastAutoBackup", 0L); }
+    public void setLastAutoBackup(long t) { sp.edit().putLong("lastAutoBackup", t).apply(); }
+    public boolean isGpuBlur() { return sp.getBoolean("gpuBlur", false); }
+    public void setGpuBlur(boolean b) { sp.edit().putBoolean("gpuBlur", b).apply(); }
+
+    public String getGameYear(String id) { return sp.getString("yr@" + id, null); }
+    public void setGameYear(String id, String v) { putOrRemove("yr@" + id, v); }
+    public String getGameGenre(String id) { return sp.getString("gn@" + id, null); }
+    public void setGameGenre(String id, String v) { putOrRemove("gn@" + id, v); }
+    public String getGameDev(String id) { return sp.getString("dv@" + id, null); }
+    public void setGameDev(String id, String v) { putOrRemove("dv@" + id, v); }
+    public String getLaunchArgs(String id) { return sp.getString("args@" + id, null); }
+    public void setLaunchArgs(String id, String v) { putOrRemove("args@" + id, v); }
+
+    // Button remap: key = "X", "Y", "L2", "R2", "L3", "R3" -> action id
+    public String getButtonAction(String btn, String defAction) {
+        return sp.getString("btn@" + btn, defAction);
+    }
+    public void setButtonAction(String btn, String action) {
+        sp.edit().putString("btn@" + btn, action).apply();
+    }
+
+    public List<File> listBackups() {
+        List<File> out = new ArrayList<>();
+        File[] files = backupDir().listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile() && f.getName().endsWith(".json")) out.add(f);
+            }
+            out.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        }
+        return out;
+    }
+
+    public int exportDatedBackup() {
+        int n = exportBackup();
+        if (n >= 0) {
+            try {
+                String date = new java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(new java.util.Date());
+                File src = new File(backupDir(), BACKUP_FILE);
+                File dated = new File(backupDir(), "orbit_backup_" + date + ".json");
+                if (src.exists()) copyFile(src, dated);
+                setLastAutoBackup(System.currentTimeMillis());
+            } catch (Exception ignored) {}
+        }
+        return n;
+    }
+
+    public int importBackupFile(File jsonFile) {
+        if (jsonFile == null || !jsonFile.exists()) return -1;
+        try {
+            File std = new File(backupDir(), BACKUP_FILE);
+            if (!jsonFile.equals(std)) copyFile(jsonFile, std);
+            return importBackup();
+        } catch (Exception e) {
+            return -1;
+        }
+    }
 
     public File coversDir() {
         File dir = new File(ctx.getExternalFilesDir(null), "covers");

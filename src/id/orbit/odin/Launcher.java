@@ -26,6 +26,16 @@ public final class Launcher {
                 return false;
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            // Apply optional per-game custom launch arguments (key=value;key2=value2)
+            String rawArgs = prefs.getLaunchArgs(g.id);
+            if (rawArgs != null && !rawArgs.trim().isEmpty()) {
+                for (String pair : rawArgs.split(";")) {
+                    int eq = pair.indexOf('=');
+                    if (eq > 0) {
+                        intent.putExtra(pair.substring(0, eq).trim(), pair.substring(eq + 1).trim());
+                    }
+                }
+            }
             prefs.recordLaunch(g.id);
             g.plays = prefs.getPlays(g.id);
             g.lastPlayed = prefs.getLastPlayed(g.id);

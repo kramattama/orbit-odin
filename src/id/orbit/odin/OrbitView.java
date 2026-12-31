@@ -21,7 +21,9 @@ import android.os.SystemClock;
 import android.text.format.DateFormat;
 import android.text.format.Formatter;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.widget.OverScroller;
 
 import java.util.ArrayList;
 import java.util.Date;
@@ -76,15 +78,16 @@ public final class OrbitView extends View {
         }
     }
 
-    // Layered living background particle pool (zero GC, 20 starlight + 14 soft bokeh orbs)
-    private static final int PARTICLE_COUNT = 34;
-    private final float[] ptX = new float[PARTICLE_COUNT];
-    private final float[] ptY = new float[PARTICLE_COUNT];
-    private final float[] ptR = new float[PARTICLE_COUNT];
-    private final float[] ptVx = new float[PARTICLE_COUNT];
-    private final float[] ptVy = new float[PARTICLE_COUNT];
-    private final float[] ptA = new float[PARTICLE_COUNT];
-    private final boolean[] ptOrb = new boolean[PARTICLE_COUNT];
+    // Modular subsystems (Orbit 3.0)
+    private final ParticleSystem particles = new ParticleSystem();
+    private final ThemeEngine themeEngine = new ThemeEngine();
+    private final OverScroller scroller;
+    private VelocityTracker velocityTracker = null;
+    private boolean flingActive = false;
+
+    // QR Web Manager overlay state
+    private String qrUrl = null;
+    private boolean[][] qrMatrix = null;
 
     // Cached screen shaders (eliminates per-frame GC pauses!)
     private Shader cachedScrimH = null;
@@ -173,30 +176,22 @@ public final class OrbitView extends View {
     public OrbitView(Context ctx, Host host) {
         super(ctx);
         this.host = host;
+        this.scroller = new OverScroller(ctx);
         setFocusable(true);
         setFocusableInTouchMode(true);
         setDefaultFocusHighlightEnabled(false);
-        initParticles();
     }
 
-    private void initParticles() {
-        for (int i = 0; i < PARTICLE_COUNT; i++) {
-            boolean isOrb = (i >= 20);
-            ptOrb[i] = isOrb;
-            ptX[i] = (i * 0.6180339f + (isOrb ? 0.21f : 0f)) % 1f;
-            ptY[i] = ((i * 0.373f + 0.11f) % 1f);
-            if (isOrb) {
-                ptR[i] = 10f + (i % 5) * 6.5f;
-                ptVx[i] = ((i % 2 == 0) ? 1f : -1f) * (0.008f + (i % 3) * 0.004f);
-                ptVy[i] = -(0.014f + (i % 4) * 0.005f);
-                ptA[i] = 0.045f + (i % 4) * 0.02f;
-            } else {
-                ptR[i] = 1.8f + (i % 4) * 1.15f;
-                ptVx[i] = ((i % 2 == 0) ? 1f : -1f) * (0.005f + (i % 3) * 0.003f);
-                ptVy[i] = -(0.009f + (i % 4) * 0.004f);
-                ptA[i] = 0.16f + (i % 4) * 0.08f;
-            }
-        }
+    public boolean isQrOpen() { return qrUrl != null; }
+    public void showQrOverlay(String url) {
+        this.qrUrl = url;
+        this.qrMatrix = (url != null && !url.isEmpty()) ? QrCode.encode(url) : null;
+        markUserActivity();
+    }
+    public void hideQrOverlay() {
+        this.qrUrl = null;
+        this.qrMatrix = null;
+        markUserActivity();
     }
 
     public void triggerRedraw() {
@@ -260,41 +255,27 @@ public final class OrbitView extends View {
     }
 
     private void refreshThemeColors() {
-        int theme = host.prefs().getTheme();
-        if (theme == Prefs.THEME_OLED) {
-            bgBase = 0xFF000000;
-            bgCard = 0xFF10131A;
-            bgPanel = 0xFA080A0E;
-            inkMain = 0xFFF5F7FA;
-            inkMuted = 0xFF98A3B3;
-        } else if (theme == Prefs.THEME_MIDNIGHT) {
-            bgBase = 0xFF071021;
-            bgCard = 0xFF11203B;
-            bgPanel = 0xFA0B162C;
-            inkMain = 0xFFF2F6FF;
-            inkMuted = 0xFF93A9C9;
-        } else {
-            bgBase = 0xFF0C1018;
-            bgCard = 0xFF182130;
-            bgPanel = 0xFA101622;
-            inkMain = 0xFFF2F4F8;
-            inkMuted = 0xFF99A4B8;
-        }
+        themeEngine.apply(host.prefs().getTheme());
+        bgBase = themeEngine.bgBase;
+        bgCard = themeEngine.bgCard;
+        bgPanel = themeEngine.bgPanel;
+        inkMain = themeEngine.inkMain;
+        inkMuted = themeEngine.inkMuted;
 
         String mode = host.prefs().getAccentMode();
         if ("dynamic".equals(mode)) {
             List<Models.GameEntry> items = host.items();
             int pos = host.selectedPos();
             if (pos >= 0 && pos < items.size()) {
-                targetAccent = host.images().getDominantColor(items.get(pos), 0xFFFFD373);
+                targetAccent = host.images().getDominantColor(items.get(pos), themeEngine.defaultAccent);
             } else {
-                targetAccent = 0xFFFFD373;
+                targetAccent = themeEngine.defaultAccent;
             }
         } else {
             try {
                 targetAccent = Color.parseColor(mode);
             } catch (Exception e) {
-                targetAccent = 0xFFFFD373;
+                targetAccent = themeEngine.defaultAccent;
             }
         }
     }
@@ -494,6 +475,23 @@ public final class OrbitView extends View {
             drawCoverPickerOverlay(c);
         }
 
+        // 9. Scannable Wi-Fi Web Manager QR overlay
+        if (qrUrl != null && qrMatrix != null) {
+            drawQrOverlay(c);
+        }
+
+        // Advance OverScroller touch momentum fling
+        if (flingActive && scroller.computeScrollOffset()) {
+            if (host.prefs().isGridView()) {
+                gridScroll = Math.max(0f, scroller.getCurrY());
+            } else {
+                shelfScroll = Math.max(0f, Math.min(Math.max(0, items.size() - 1), scroller.getCurrX() / (220f * s)));
+            }
+            animating = true;
+        } else {
+            flingActive = false;
+        }
+
         if (animating) {
             postInvalidateOnAnimation();
         }
@@ -560,7 +558,8 @@ public final class OrbitView extends View {
             cachedShaderH = h;
             cachedShaderBg = bgBase;
             cachedScrimH = new LinearGradient(0, 0, w, 0,
-                    withAlpha(bgBase, 232), withAlpha(bgBase, 140), Shader.TileMode.CLAMP);
+                    withAlpha(bgBase, themeEngine.scrimLeftAlpha),
+                    withAlpha(bgBase, themeEngine.scrimRightAlpha), Shader.TileMode.CLAMP);
             cachedScrimV = new LinearGradient(0, h * 0.35f, 0, h,
                     withAlpha(bgBase, 0), withAlpha(bgBase, 240), Shader.TileMode.CLAMP);
         }
@@ -570,43 +569,9 @@ public final class OrbitView extends View {
         c.drawRect(0, h * 0.35f, w, h, p);
         p.setShader(null);
 
-        // Two-layer living background particles (crisp starlight + soft bokeh orbs + subtle constellation lines!)
         if (dynamic) {
-            float velBoost = Math.max(-0.22f, Math.min(0.22f, scrollVel * 0.05f));
+            particles.updateAndDraw(c, p, w, h, s, dt, timeSec, scrollVel, curAccent, themeEngine.isLight);
             scrollVel *= 0.85f;
-            p.setStyle(Paint.Style.FILL);
-            for (int i = 0; i < PARTICLE_COUNT; i++) {
-                ptX[i] = wrap01(ptX[i] + (ptVx[i] - velBoost * (ptOrb[i] ? 1.4f : 0.7f)) * dt);
-                ptY[i] = wrap01(ptY[i] + ptVy[i] * dt);
-                float alphaWave = 0.62f + 0.38f * (float) Math.sin(timeSec * (ptOrb[i] ? 0.9f : 1.8f) + i * 1.37f);
-                int col = ptOrb[i] ? curAccent : mixColors(curAccent, 0xFFFFFFFF, 0.45f);
-                float px = ptX[i] * w;
-                float py = ptY[i] * h;
-                p.setColor(withAlpha(col, Math.round(255 * ptA[i] * alphaWave)));
-                c.drawCircle(px, py, ptR[i] * s, p);
-                if (ptOrb[i]) {
-                    // Faint inner crisp core on bokeh orbs
-                    p.setColor(withAlpha(0xFFFFFFFF, Math.round(65 * ptA[i] * alphaWave)));
-                    c.drawCircle(px, py, ptR[i] * 0.25f * s, p);
-                }
-            }
-            // Faint constellation connections between nearby starlight particles (lightweight O(12))
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(1.2f * s);
-            float maxDist = 210f * s;
-            for (int i = 0; i < 12; i++) {
-                float x1 = ptX[i] * w, y1 = ptY[i] * h;
-                for (int j = i + 1; j < 12; j++) {
-                    float dx = x1 - ptX[j] * w, dy = y1 - ptY[j] * h;
-                    float d2 = dx * dx + dy * dy;
-                    if (d2 < maxDist * maxDist) {
-                        float fade = 1f - (float) Math.sqrt(d2) / maxDist;
-                        p.setColor(withAlpha(curAccent, Math.round(42 * fade)));
-                        c.drawLine(x1, y1, ptX[j] * w, ptY[j] * h, p);
-                    }
-                }
-            }
-            p.setStyle(Paint.Style.FILL);
         }
     }
 
@@ -827,7 +792,10 @@ public final class OrbitView extends View {
         // Metadata pills
         y += 38f * s;
         float mx = left;
-        if (cur.size > 0) mx = drawMetaChip(c, mx, y, Formatter.formatShortFileSize(getContext(), cur.size), withAlpha(0xFFFFFFFF, Math.round(36 * heroT)), withAlpha(inkMuted, tAlpha));
+        if (cur.size > 0) mx = drawMetaChip(c, mx, y, Formatter.formatShortFileSize(getContext(), cur.size), withAlpha(themeEngine.isLight ? 0xFF000000 : 0xFFFFFFFF, Math.round(32 * heroT)), withAlpha(inkMuted, tAlpha));
+        if (cur.year != null && !cur.year.isEmpty()) mx = drawMetaChip(c, mx, y, cur.year, withAlpha(themeEngine.isLight ? 0xFF000000 : 0xFFFFFFFF, Math.round(32 * heroT)), withAlpha(inkMuted, tAlpha));
+        if (cur.genre != null && !cur.genre.isEmpty()) mx = drawMetaChip(c, mx, y, cur.genre, withAlpha(themeEngine.isLight ? 0xFF000000 : 0xFFFFFFFF, Math.round(32 * heroT)), withAlpha(inkMuted, tAlpha));
+        if (cur.versions != null && cur.versions.size() > 1) mx = drawMetaChip(c, mx, y, cur.versions.size() + "v", withAlpha(curAccent, Math.round(52 * heroT)), withAlpha(curAccent, tAlpha));
         if (cur.plays > 0) {
             String pText = cur.plays == 1 ? Strings.t("play_single") : (cur.plays + Strings.t("plays_suffix"));
             mx = drawMetaChip(c, mx, y, pText, withAlpha(0xFFFFFFFF, Math.round(36 * heroT)), withAlpha(inkMuted, tAlpha));
@@ -1131,6 +1099,16 @@ public final class OrbitView extends View {
             c.drawRoundRect(clipRect, 6f * s, 6f * s, p);
             p.setColor(0xFFFFFFFF);
             c.drawText("!", clipRect.left + 7f * s, clipRect.top + 15.5f * s, p);
+        } else if (g.versions != null && g.versions.size() > 1) {
+            p.setTypeface(bold);
+            p.setTextSize(13f * s);
+            String vLbl = g.versions.size() + "v";
+            float vw = p.measureText(vLbl) + 12f * s;
+            p.setColor(0xDD1A2A44);
+            clipRect.set(ix - vw + 12f * s, iy - 11f * s, ix + 12f * s, iy + 11f * s);
+            c.drawRoundRect(clipRect, 6f * s, 6f * s, p);
+            p.setColor(curAccent);
+            c.drawText(vLbl, clipRect.left + 6f * s, clipRect.top + 15.5f * s, p);
         } else if (g.isDuplicate) {
             p.setTypeface(bold);
             p.setTextSize(13f * s);
@@ -1445,13 +1423,53 @@ public final class OrbitView extends View {
         return 1.33f;
     }
 
+    private void drawQrOverlay(Canvas c) {
+        p.setColor(0xDA080B12);
+        c.drawRect(0, 0, w, h, p);
+        hits.add(new Hit(0, 0, w, h, this::hideQrOverlay));
+        float boxW = 460f * s, boxH = 520f * s;
+        float bx = (w - boxW) * 0.5f, by = (h - boxH) * 0.5f;
+        tmpRect.set(bx, by, bx + boxW, by + boxH);
+        p.setColor(bgPanel);
+        c.drawRoundRect(tmpRect, 28f * s, 28f * s, p);
+        p.setColor(0xFFFFFFFF);
+        float qrSize = 310f * s;
+        float qx = (w - qrSize) * 0.5f, qy = by + 56f * s;
+        clipRect.set(qx - 18f * s, qy - 18f * s, qx + qrSize + 18f * s, qy + qrSize + 18f * s);
+        c.drawRoundRect(clipRect, 14f * s, 14f * s, p);
+
+        int n = qrMatrix.length;
+        float cell = qrSize / n;
+        p.setColor(0xFF000000);
+        for (int y = 0; y < n; y++) {
+            for (int x = 0; x < n; x++) {
+                if (qrMatrix[y][x]) {
+                    c.drawRect(qx + x * cell, qy + y * cell, qx + (x + 1) * cell + 0.5f, qy + (y + 1) * cell + 0.5f, p);
+                }
+            }
+        }
+        p.setTypeface(bold);
+        p.setTextSize(22f * s);
+        p.setColor(curAccent);
+        c.drawText(qrUrl, (w - p.measureText(qrUrl)) * 0.5f, by + boxH - 82f * s, p);
+        p.setTypeface(normal);
+        p.setTextSize(17f * s);
+        p.setColor(inkMuted);
+        String hint = Strings.t("s_web_qr");
+        c.drawText(hint, (w - p.measureText(hint)) * 0.5f, by + boxH - 44f * s, p);
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         markUserActivity();
+        if (velocityTracker == null) velocityTracker = VelocityTracker.obtain();
+        velocityTracker.addMovement(event);
         int act = event.getAction();
         float x = event.getX();
         float y = event.getY();
         if (act == MotionEvent.ACTION_DOWN) {
+            scroller.forceFinished(true);
+            flingActive = false;
             touchDownX = x;
             touchDownY = y;
             lastDragX = x;
@@ -1474,14 +1492,13 @@ public final class OrbitView extends View {
                     lastDragY = y;
                     invalidate();
                 }
-            } else if (pan == null && !showInsights && pickerItems == null && touchDragged) {
-                // Touch swipe navigation on Shelf (horizontal) and Grid (vertical)!
-                if (!host.prefs().isGridView() && Math.abs(x - lastDragX) > 110f * s) {
+            } else if (pan == null && !showInsights && pickerItems == null && qrUrl == null && touchDragged) {
+                if (!host.prefs().isGridView() && Math.abs(x - lastDragX) > 105f * s) {
                     int dir = (x < lastDragX) ? 1 : -1;
                     int next = Math.max(0, Math.min(Math.max(0, host.items().size() - 1), host.selectedPos() + dir));
                     host.onSelectGame(next, false);
                     lastDragX = x;
-                } else if (host.prefs().isGridView() && Math.abs(y - lastDragY) > 130f * s) {
+                } else if (host.prefs().isGridView() && Math.abs(y - lastDragY) > 120f * s) {
                     int cols = gridCols();
                     int dir = (y < lastDragY) ? cols : -cols;
                     int next = Math.max(0, Math.min(Math.max(0, host.items().size() - 1), host.selectedPos() + dir));
@@ -1491,14 +1508,32 @@ public final class OrbitView extends View {
             }
             return true;
         }
-        if (act == MotionEvent.ACTION_UP && !touchDragged) {
-            for (int i = hits.size() - 1; i >= 0; i--) {
-                Hit hit = hits.get(i);
-                if (hit.r.contains(x, y)) {
-                    hit.action.run();
-                    return true;
+        if (act == MotionEvent.ACTION_UP) {
+            if (touchDragged && host.activePanel() == null && !showInsights && pickerItems == null && qrUrl == null) {
+                velocityTracker.computeCurrentVelocity(1000);
+                float vx = velocityTracker.getXVelocity();
+                float vy = velocityTracker.getYVelocity();
+                if (host.prefs().isGridView() && Math.abs(vy) > 400f) {
+                    scroller.fling(0, Math.round(gridScroll), 0, Math.round(-vy), 0, 0, 0, 8000);
+                    flingActive = true;
+                    invalidate();
+                } else if (!host.prefs().isGridView() && Math.abs(vx) > 400f) {
+                    int maxPx = Math.round(Math.max(0, host.items().size() - 1) * 220f * s);
+                    scroller.fling(Math.round(shelfScroll * 220f * s), 0, Math.round(-vx), 0, 0, maxPx, 0, 0);
+                    flingActive = true;
+                    invalidate();
+                }
+            } else if (!touchDragged) {
+                for (int i = hits.size() - 1; i >= 0; i--) {
+                    Hit hit = hits.get(i);
+                    if (hit.r.contains(x, y)) {
+                        hit.action.run();
+                        break;
+                    }
                 }
             }
+            velocityTracker.recycle();
+            velocityTracker = null;
         }
         return true;
     }

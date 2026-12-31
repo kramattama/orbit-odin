@@ -36,14 +36,16 @@ public final class OtaUpdater {
         public final String apkUrl;
         public final String apkName;
         public final long size;
+        public final String sha256;
         public final String notes;
 
-        ReleaseInfo(String tag, String version, String apkUrl, String apkName, long size, String notes) {
+        ReleaseInfo(String tag, String version, String apkUrl, String apkName, long size, String sha256, String notes) {
             this.tag = tag;
             this.version = version;
             this.apkUrl = apkUrl;
             this.apkName = apkName;
             this.size = size;
+            this.sha256 = sha256;
             this.notes = notes;
         }
     }
@@ -102,6 +104,7 @@ public final class OtaUpdater {
                 String notes = json.optString("body", "").trim();
                 String apkUrl = null;
                 String apkName = null;
+                String sha256 = "";
                 long apkSize = 0;
 
                 JSONArray assets = json.optJSONArray("assets");
@@ -113,6 +116,8 @@ public final class OtaUpdater {
                             apkName = name;
                             apkUrl = a.optString("browser_download_url", "");
                             apkSize = a.optLong("size", 0);
+                            String dig = a.optString("digest", "");
+                            if (dig.startsWith("sha256:")) sha256 = dig.substring(7).trim().toLowerCase();
                             break;
                         }
                     }
@@ -121,7 +126,7 @@ public final class OtaUpdater {
                     cb.onResult(null, false, "No APK asset");
                     return;
                 }
-                ReleaseInfo info = new ReleaseInfo(tag, ver, apkUrl, apkName, apkSize, notes);
+                ReleaseInfo info = new ReleaseInfo(tag, ver, apkUrl, apkName, apkSize, sha256, notes);
                 boolean newer = compareSemVer(ver, currentVersion()) > 0;
                 cb.onResult(info, newer, null);
             } catch (Exception e) {
@@ -167,6 +172,15 @@ public final class OtaUpdater {
                         }
                     }
                 }
+                // Verify SHA-256 digest when provided by GitHub Releases API
+                if (info.sha256 != null && !info.sha256.isEmpty()) {
+                    String actual = sha256File(dst);
+                    if (actual == null || !actual.equalsIgnoreCase(info.sha256)) {
+                        dst.delete();
+                        cb.onDone(null, "SHA-256 mismatch");
+                        return;
+                    }
+                }
                 cb.onDone(dst, null);
             } catch (Exception e) {
                 cb.onDone(null, e.getMessage());
@@ -174,6 +188,20 @@ public final class OtaUpdater {
                 if (conn != null) conn.disconnect();
             }
         });
+    }
+
+    private static String sha256File(File f) {
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format("%02x", b & 0xFF));
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     public boolean canInstallPackages() {

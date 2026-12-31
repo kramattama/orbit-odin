@@ -72,6 +72,10 @@ public final class Models {
         public boolean isSystemApp;
         public boolean missingRom;  // true if ROM file disappeared (e.g. unmounted SD)
         public String raBadge;      // RetroAchievements progress badge e.g. "14/50 · 28%"
+        public String year;         // release year e.g. "2017"
+        public String genre;        // e.g. "Action RPG"
+        public String developer;    // e.g. "Nintendo EPD"
+        public List<GameEntry> versions; // merged duplicate versions when Merge Duplicates is ON
 
         public String coverKey() {
             String base = (title != null && !title.isEmpty()) ? title : raw;

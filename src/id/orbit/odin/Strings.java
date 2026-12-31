@@ -10,10 +10,16 @@ import java.util.Map;
 public final class Strings {
     public static final String LANG_EN = "en";
     public static final String LANG_ID = "id";
+    public static final String LANG_MS = "ms";
+    public static final String LANG_ES = "es";
+    public static final String LANG_JA = "ja";
 
     private static volatile String lang = LANG_EN;
     private static final Map<String, String> EN = new HashMap<>();
     private static final Map<String, String> ID = new HashMap<>();
+    private static final Map<String, String> MS = new HashMap<>();
+    private static final Map<String, String> ES = new HashMap<>();
+    private static final Map<String, String> JA = new HashMap<>();
 
     static {
         // Tabs & Navigation
@@ -361,7 +367,58 @@ public final class Strings {
         // Language picker
         p("lang_en", "English (Default)", "English (Default)");
         p("lang_id", "Bahasa Indonesia", "Bahasa Indonesia");
+        p("lang_ms", "Bahasa Melayu", "Bahasa Melayu");
+        p("lang_es", "Español", "Español");
+        p("lang_ja", "日本語", "日本語");
         p("lang_changed", "Language set to English", "Bahasa diubah ke Bahasa Indonesia");
+
+        // v3.0.0 strings
+        p("s_merge_dup", "Merge duplicates (Version picker)", "Gabung duplikat (Pilih versi)");
+        p("s_games_only", "Games only in All tab", "Hanya game di tab Semua");
+        p("s_hero_layout", "Hero layout", "Tata letak Hero");
+        p("layout_classic", "Classic Shelf", "Rak Klasik");
+        p("layout_cinematic", "Cinematic", "Sinematik");
+        p("layout_compact", "Compact Split", "Ringkas");
+        p("theme_light", "Daylight Light", "Terang");
+        p("theme_hc", "High Contrast", "Kontras Tinggi");
+        p("s_gpu_blur", "GPU backdrop blur", "Blur latar GPU");
+        p("s_auto_backup", "Daily auto-backup", "Cadangan otomatis harian");
+        p("s_backup_history", "Restore dated backup", "Pulihkan cadangan bertanggal");
+        p("s_remap", "Remap controller buttons", "Ubah tombol gamepad");
+        p("d_launch_args", "Custom launch arguments", "Argumen peluncuran kustom");
+        p("d_launch_args_hint", "key=value pairs separated by ;", "pasangan key=value dipisah ;");
+        p("d_choose_version", "Choose version to launch", "Pilih versi untuk dimainkan");
+        p("s_web_qr", "Scan QR to open Web Manager", "Pindai QR untuk membuka Web Manager");
+
+        ms("tab_all", "Semua"); ms("tab_fav", "Kegemaran"); ms("tab_recent", "Terkini"); ms("tab_continue", "Sambung");
+        ms("play", "Main"); ms("favorite", "Kegemaran"); ms("details", "Butiran"); ms("settings", "Tetapan");
+        ms("grid", "Grid"); ms("shelf", "Rak"); ms("back", "Kembali"); ms("select", "Pilih");
+        ms("sort", "Susun"); ms("search", "Cari"); ms("s_language", "Bahasa"); ms("s_appearance", "Paparan & susun atur");
+        ms("s_controls", "Kawalan & bunyi"); ms("s_backup", "Sandaran & pulih"); ms("s_ota", "Semak kemas kini (OTA)");
+        ms("lang_changed", "Bahasa ditukar ke Bahasa Melayu");
+
+        es("tab_all", "Todos"); es("tab_fav", "Favoritos"); es("tab_recent", "Recientes"); es("tab_continue", "Continuar");
+        es("play", "Jugar"); es("favorite", "Favorito"); es("details", "Detalles"); es("settings", "Ajustes");
+        es("grid", "Cuadrícula"); es("shelf", "Estante"); es("back", "Atrás"); es("select", "Elegir");
+        es("sort", "Ordenar"); es("search", "Buscar"); es("s_language", "Idioma"); es("s_appearance", "Apariencia y diseño");
+        es("s_controls", "Controles y audio"); es("s_backup", "Copia de seguridad"); es("s_ota", "Buscar actualizaciones (OTA)");
+        es("lang_changed", "Idioma cambiado a Español");
+
+        ja("tab_all", "すべて"); ja("tab_fav", "お気に入り"); ja("tab_recent", "最近"); ja("tab_continue", "つづき");
+        ja("play", "プレイ"); ja("favorite", "お気に入り"); ja("details", "詳細"); ja("settings", "設定");
+        ja("grid", "グリッド"); ja("shelf", "シェルフ"); ja("back", "戻る"); ja("select", "決定");
+        ja("sort", "並び替え"); ja("search", "検索"); ja("s_language", "言語"); ja("s_appearance", "外観とレイアウト");
+        ja("s_controls", "操作とサウンド"); ja("s_backup", "バックアップと復元"); ja("s_ota", "アップデート確認 (OTA)");
+        ja("lang_changed", "言語を日本語に変更しました");
+    }
+
+    private static void ms(String k, String v) { MS.put(k, v); }
+    private static void es(String k, String v) { ES.put(k, v); }
+    private static void ja(String k, String v) { JA.put(k, v); }
+
+    public static String normalizeLang(String code) {
+        if (LANG_ID.equals(code) || LANG_MS.equals(code) || LANG_ES.equals(code) || LANG_JA.equals(code)) return code;
+        return LANG_EN;
     }
 
     private static void p(String key, String en, String id) {
@@ -370,7 +427,7 @@ public final class Strings {
     }
 
     public static void setLanguage(String code) {
-        lang = LANG_ID.equals(code) ? LANG_ID : LANG_EN;
+        lang = normalizeLang(code);
     }
 
     public static String getLanguage() {
@@ -382,7 +439,8 @@ public final class Strings {
     }
 
     public static String t(String key) {
-        Map<String, String> m = LANG_ID.equals(lang) ? ID : EN;
+        Map<String, String> m = LANG_ID.equals(lang) ? ID
+                : (LANG_MS.equals(lang) ? MS : (LANG_ES.equals(lang) ? ES : (LANG_JA.equals(lang) ? JA : EN)));
         String v = m.get(key);
         if (v != null) return v;
         v = EN.get(key);

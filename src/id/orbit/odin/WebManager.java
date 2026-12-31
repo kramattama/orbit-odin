@@ -120,10 +120,29 @@ public final class WebManager {
                 }
                 send(out, "200 OK", "application/json", arr.toString().getBytes(StandardCharsets.UTF_8));
             } else if ("GET".equals(method) && "/api/backup".equals(path)) {
-                prefs.exportBackup();
+                prefs.exportDatedBackup();
                 File f = new File(Prefs.backupDir(), Prefs.BACKUP_FILE);
                 byte[] bytes = f.exists() ? readFile(f) : "{}".getBytes(StandardCharsets.UTF_8);
                 send(out, "200 OK", "application/json", bytes);
+            } else if ("POST".equals(method) && "/api/restore".equals(path)) {
+                byte[] body = readBody(rawIn, contentLen);
+                if (body.length > 10) {
+                    File dst = new File(Prefs.backupDir(), Prefs.BACKUP_FILE);
+                    try (FileOutputStream fos = new FileOutputStream(dst)) { fos.write(body); }
+                    int n = prefs.importBackup();
+                    host.onGameEdited(null, true);
+                    send(out, "200 OK", "application/json", ("{\"ok\":" + (n >= 0) + "}").getBytes(StandardCharsets.UTF_8));
+                } else {
+                    send(out, "400 Bad Request", "application/json", "{\"ok\":false}".getBytes(StandardCharsets.UTF_8));
+                }
+            } else if ("GET".equals(method) && "/api/thumb".equals(path)) {
+                Models.GameEntry g = findGame(param(query, "id"));
+                File cov = g != null ? images.coverFileFor(g) : null;
+                if (cov != null && cov.exists()) {
+                    send(out, "200 OK", "image/jpeg", readFile(cov));
+                } else {
+                    send(out, "404 Not Found", "text/plain", new byte[0]);
+                }
             } else if ("POST".equals(method) && "/api/edit".equals(path)) {
                 byte[] body = readBody(rawIn, contentLen);
                 JSONObject j = new JSONObject(new String(body, StandardCharsets.UTF_8));
@@ -240,13 +259,16 @@ public final class WebManager {
                 + "h1{color:#ffd373;margin:0 0 8px}a.btn,button{background:#ffd373;color:#111;border:0;border-radius:99px;padding:8px 16px;font-weight:700;cursor:pointer;text-decoration:none}"
                 + ".card{background:#182130;border-radius:14px;padding:14px;margin:10px 0;display:flex;gap:12px;align-items:center;justify-content:space-between}"
                 + "input,textarea{background:#0c1018;color:#fff;border:1px solid #30405a;border-radius:8px;padding:6px 10px;width:100%;margin-top:4px}</style></head>"
-                + "<body><h1>Orbit Web Manager</h1><p>Manage titles, descriptions, covers &amp; backups over Wi-Fi. "
-                + "<a class=btn href='/api/backup' download='orbit_backup.json'>Download Backup JSON</a></p>"
+                + "<body><h1>Orbit Web Manager v2</h1><p>Manage titles, descriptions, covers &amp; backups over Wi-Fi. "
+                + "<a class=btn href='/api/backup' download='orbit_backup.json'>Download Backup</a> "
+                + "<label class=btn>Restore Backup<input type=file accept='.json' hidden onchange='restore(this)'></label></p>"
                 + "<div id=list>Loading...</div><script>"
+                + "async function restore(i){if(!i.files[0])return;await fetch('/api/restore',{method:'POST',body:i.files[0]});alert('Restored!');load();}"
                 + "async function load(){const r=await fetch('/api/games');const arr=await r.json();const el=document.getElementById('list');el.innerHTML='';"
-                + "arr.forEach(g=>{const d=document.createElement('div');d.className='card';const info=document.createElement('div');info.style.flex='1';"
-                + "info.innerHTML=`<b>${g.system}</b> ${g.hasCover?'✅':'⬜'}<input value=\"${(g.title||'').replace(/\"/g,'&quot;')}\"><textarea rows=1 placeholder='Description'>${g.desc||''}</textarea>`;"
-                + "const acts=document.createElement('div');const b=document.createElement('button');b.textContent='Save';b.onclick=async()=>{"
+                + "arr.forEach(g=>{const d=document.createElement('div');d.className='card';const img=g.hasCover?`<img src='/api/thumb?id=${encodeURIComponent(g.id)}' style='width:54px;height:72px;object-fit:cover;border-radius:8px'>`:`<div style='width:54px;height:72px;border-radius:8px;background:#26324a'></div>`;"
+                + "const info=document.createElement('div');info.style.flex='1';"
+                + "info.innerHTML=`<b>${g.system}</b> <input value=\"${(g.title||'').replace(/\"/g,'&quot;')}\"><textarea rows=1 placeholder='Description'>${g.desc||''}</textarea>`;"
+                + "d.innerHTML=img;const acts=document.createElement('div');const b=document.createElement('button');b.textContent='Save';b.onclick=async()=>{"
                 + "await fetch('/api/edit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:g.id,title:info.querySelector('input').value,desc:info.querySelector('textarea').value})});b.textContent='Saved!';setTimeout(()=>b.textContent='Save',1200);};"
                 + "const fi=document.createElement('input');fi.type='file';fi.accept='image/*';fi.style.width='160px';fi.onchange=async()=>{"
                 + "if(!fi.files[0])return;await fetch('/api/cover?id='+encodeURIComponent(g.id),{method:'POST',body:fi.files[0]});load();};"

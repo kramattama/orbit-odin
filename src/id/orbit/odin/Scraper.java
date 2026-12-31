@@ -197,14 +197,17 @@ public final class Scraper {
         Models.SystemDef sd = systems.get(sysName);
         if (sd == null || sd.libretroDir == null || sd.libretroDir.isEmpty()) return false;
 
-        // Try common region variants
+        // Try common region variants + subtitle-stripped fuzzy variants
         String base = g.title.replace(":", " -").replace("/", "-").replaceAll("\\s+", " ").trim();
+        String noSub = base.contains(" - ") ? base.substring(0, base.indexOf(" - ")).trim() : base;
         String[] candidates = {
                 base + " (USA)",
                 base + " (World)",
                 base + " (Europe)",
                 base + " (USA) (En,Fr,Es)",
-                base
+                base,
+                noSub + " (USA)",
+                noSub + " (Europe)"
         };
         String encDir = encodePath(sd.libretroDir);
         for (String name : candidates) {
@@ -228,6 +231,21 @@ public final class Scraper {
             if (wantDesc) {
                 String extract = json.optString("extract", "").trim();
                 if (!extract.isEmpty()) {
+                    // Extract release year & genre heuristics from Wikipedia summary!
+                    java.util.regex.Matcher ym = java.util.regex.Pattern.compile("\\b(19[89]\\d|20[0-3]\\d)\\b").matcher(extract);
+                    if (ym.find()) {
+                        g.year = ym.group(1);
+                        prefs.setGameYear(g.id, g.year);
+                    }
+                    String[] knownGenres = { "action role-playing", "action-adventure", "role-playing", "racing", "platform", "social simulation", "fighting", "shooter", "strategy", "hack and slash", "puzzle" };
+                    String le = extract.toLowerCase();
+                    for (String gn : knownGenres) {
+                        if (le.contains(gn)) {
+                            g.genre = Character.toUpperCase(gn.charAt(0)) + gn.substring(1);
+                            prefs.setGameGenre(g.id, g.genre);
+                            break;
+                        }
+                    }
                     // Trim nicely to ~260 chars
                     if (extract.length() > 260) {
                         int cut = extract.lastIndexOf('.', 260);

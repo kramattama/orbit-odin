@@ -371,6 +371,9 @@ public final class Scanner {
         g.lastPlayed = prefs.getLastPlayed(g.id);
         g.playtimeMs = prefs.getPlaytimeMs(g.id);
         g.raBadge = prefs.getRaBadge(g.id);
+        g.year = prefs.getGameYear(g.id);
+        g.genre = prefs.getGameGenre(g.id);
+        g.developer = prefs.getGameDev(g.id);
         g.missingRom = (g.source != null && !new File(g.source).exists());
 
         File cov = new File(covDir, g.coverKey() + ".jpg");

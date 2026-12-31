@@ -151,6 +151,11 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
 
         rescan();
 
+        // Optional daily auto-backup snapshot
+        if (prefs.isAutoBackup() && (System.currentTimeMillis() - prefs.getLastAutoBackup()) > 24 * 3600_000L) {
+            bg.submit(() -> prefs.exportDatedBackup());
+        }
+
         // Silent background OTA check at most once every 12 hours
         if (prefs.isOtaAutoCheck() && (System.currentTimeMillis() - prefs.getLastOtaCheck()) > 12 * 3600_000L) {
             prefs.setLastOtaCheck(System.currentTimeMillis());
@@ -394,6 +399,9 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 if (!currentTab.equals(g.system)) continue;
             }
 
+            // Games Only mode: hide Emulators & Apps on the All tab (still visible in their own tabs or search!)
+            if (Models.TAB_ALL.equals(currentTab) && q.isEmpty() && prefs.isGamesOnlyAll() && isUtility(g)) continue;
+
             // Quick filter
             if (quickFilter == QUICK_FAV && !g.favorite) continue;
             if (quickFilter == QUICK_UNPLAYED && g.plays > 0) continue;
@@ -411,6 +419,31 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
             // Hide Emulators/Apps inside "All" unless searched, OR show games cleanly first?
             // Keep them visible if in their tab or "All" so nothing ever feels missing — sort pushes App/Emu after games!
             visibleGames.add(g);
+        }
+
+        // Merge duplicate versions into 1 clean card (Version Picker!) when enabled
+        if (prefs.isMergeDuplicates() && !Models.TAB_UNKNOWN.equals(currentTab) && q.isEmpty()) {
+            LinkedHashMap<String, Models.GameEntry> merged = new LinkedHashMap<>();
+            for (Models.GameEntry g : visibleGames) {
+                if (isUtility(g)) {
+                    merged.put(g.id, g);
+                    continue;
+                }
+                String k = Registry.norm(g.title);
+                if (k.length() < 3) { merged.put(g.id, g); continue; }
+                Models.GameEntry existing = merged.get("m:" + k);
+                if (existing == null) {
+                    g.versions = new ArrayList<>();
+                    g.versions.add(g);
+                    merged.put("m:" + k, g);
+                } else {
+                    existing.versions.add(g);
+                }
+            }
+            visibleGames.clear();
+            visibleGames.addAll(merged.values());
+        } else {
+            for (Models.GameEntry g : visibleGames) g.versions = null;
         }
 
         // Sorting
@@ -504,6 +537,22 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
     @Override public void onLaunchCurrent() {
         Models.GameEntry g = currentGame();
         if (g == null) return;
+        if (g.versions != null && g.versions.size() > 1) {
+            String[] labels = new String[g.versions.size()];
+            String[] badges = new String[g.versions.size()];
+            for (int i = 0; i < g.versions.size(); i++) {
+                Models.GameEntry v = g.versions.get(i);
+                labels[i] = v.system + (v.source != null ? " (ROM)" : " (Android)");
+                badges[i] = v.size > 0 ? android.text.format.Formatter.formatShortFileSize(this, v.size) : "";
+            }
+            panel = new Models.Panel(Strings.t("d_choose_version"), g.title, labels, badges, i -> {
+                panel = null;
+                sfxPlay(Sfx.LAUNCH);
+                Launcher.launch(this, prefs, g.versions.get(i), systems);
+            }, null);
+            view.triggerRedraw();
+            return;
+        }
         sfxPlay(Sfx.LAUNCH);
         if (prefs.isHaptics()) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         Launcher.launch(this, prefs, g, systems);
@@ -608,6 +657,13 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
             else if (code == KeyEvent.KEYCODE_DPAD_DOWN) { view.setPickerAt(view.pickerAt() + 4); sfxPlay(Sfx.NAV); }
             return true;
         }
+        if (view != null && view.isQrOpen()) {
+            if (code == KeyEvent.KEYCODE_BACK || code == backCode || code == confirmCode) {
+                view.hideQrOverlay();
+                sfxPlay(Sfx.BACK);
+            }
+            return true;
+        }
         if (view != null && view.isInsightsOpen()) {
             if (code == KeyEvent.KEYCODE_BACK || code == backCode || code == confirmCode) {
                 view.setInsightsOpen(false);
@@ -647,15 +703,28 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
 
         if (code == KeyEvent.KEYCODE_BUTTON_L1) { cycleTab(-1); return true; }
         if (code == KeyEvent.KEYCODE_BUTTON_R1) { cycleTab(1); return true; }
-        if (code == KeyEvent.KEYCODE_BUTTON_L2) { onOpenSort(); return true; }
-        if (code == KeyEvent.KEYCODE_BUTTON_R2) { onOpenSearch(); return true; }
-        if (code == KeyEvent.KEYCODE_BUTTON_THUMBL) { openCategoryPicker(); return true; }
-        if (code == KeyEvent.KEYCODE_BUTTON_THUMBR) { pickRandomGame(); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_L2) { runMappedAction(prefs.getButtonAction("L2", "sort")); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_R2) { runMappedAction(prefs.getButtonAction("R2", "search")); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_THUMBL) { runMappedAction(prefs.getButtonAction("L3", "cats")); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_THUMBR) { runMappedAction(prefs.getButtonAction("R3", "random")); return true; }
         if (code == KeyEvent.KEYCODE_BUTTON_SELECT) { onToggleGrid(); return true; }
         if (code == KeyEvent.KEYCODE_BUTTON_START || code == KeyEvent.KEYCODE_MENU) { onOpenSettings(); return true; }
-        if (code == KeyEvent.KEYCODE_BUTTON_X) { if (panel == null) onToggleFav(); return true; }
-        if (code == KeyEvent.KEYCODE_BUTTON_Y) { if (panel == null) onOpenDetails(); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_X) { if (panel == null) runMappedAction(prefs.getButtonAction("X", "fav")); return true; }
+        if (code == KeyEvent.KEYCODE_BUTTON_Y) { if (panel == null) runMappedAction(prefs.getButtonAction("Y", "details")); return true; }
         return false;
+    }
+
+    private void runMappedAction(String act) {
+        switch (act) {
+            case "fav": onToggleFav(); break;
+            case "details": onOpenDetails(); break;
+            case "sort": onOpenSort(); break;
+            case "search": onOpenSearch(); break;
+            case "cats": openCategoryPicker(); break;
+            case "random": pickRandomGame(); break;
+            case "grid": onToggleGrid(); break;
+            case "insights": view.setInsightsOpen(true); break;
+        }
     }
 
     private boolean handleNavKey(int code, boolean first) {
@@ -988,32 +1057,41 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
     private void toggleWebManager() {
         if (webManager.isRunning()) {
             webManager.stop();
+            view.hideQrOverlay();
             showBanner(Strings.t("s_web_off"), -1f, 1800);
         } else if (webManager.start()) {
-            showBanner(Strings.t("s_web_running") + webManager.getUrl(), -1f, 5000);
+            String url = webManager.getUrl();
+            showBanner(Strings.t("s_web_running") + url, -1f, 4000);
+            view.showQrOverlay(url);
         }
         panel = null;
         view.triggerRedraw();
     }
 
     private void openLanguagePanel() {
-        String[] entries = { Strings.t("lang_en"), Strings.t("lang_id") };
+        String[] entries = {
+                Strings.t("lang_en"), Strings.t("lang_id"),
+                Strings.t("lang_ms"), Strings.t("lang_es"), Strings.t("lang_ja")
+        };
+        String[] codes = { Strings.LANG_EN, Strings.LANG_ID, Strings.LANG_MS, Strings.LANG_ES, Strings.LANG_JA };
         panel = new Models.Panel(Strings.t("s_language"), entries, i -> {
-            prefs.setLanguage(i == 1 ? Strings.LANG_ID : Strings.LANG_EN);
+            prefs.setLanguage(codes[i]);
             rebuildTabs();
             applyFilter();
             panel = null;
             showBanner(Strings.t("lang_changed"), -1f, 1800);
             onOpenSettings();
         }, panel);
-        panel.at = Strings.isIndonesian() ? 1 : 0;
+        String cur = Strings.getLanguage();
+        for (int i = 0; i < codes.length; i++) if (codes[i].equals(cur)) panel.at = i;
     }
 
     private void openAppearancePanel() {
         String[] fitNames = { Strings.t("fit_smart"), Strings.t("fit_contain"), Strings.t("fit_fill") };
         String[] ratioNames = { Strings.t("ratio_portrait"), Strings.t("ratio_square"), Strings.t("ratio_wide") };
         String[] sizeNames = { Strings.t("size_compact"), Strings.t("size_normal"), Strings.t("size_large") };
-        String[] themeNames = { Strings.t("theme_orbit"), Strings.t("theme_oled"), Strings.t("theme_midnight") };
+        String[] themeNames = { Strings.t("theme_orbit"), Strings.t("theme_oled"), Strings.t("theme_midnight"), Strings.t("theme_light"), Strings.t("theme_hc") };
+        String[] layoutNames = { Strings.t("layout_classic"), Strings.t("layout_cinematic"), Strings.t("layout_compact") };
         String[] motionNames = { Strings.t("motion_dynamic"), Strings.t("motion_minimal"), Strings.t("motion_off") };
 
         String[] entries = {
@@ -1021,10 +1099,13 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 Strings.t("a_card_ratio"),
                 Strings.t("a_card_size"),
                 Strings.t("a_theme"),
+                Strings.t("s_hero_layout"),
                 Strings.t("a_accent"),
                 Strings.t("a_backdrop"),
                 Strings.t("a_badges"),
                 Strings.t("a_show_storage"),
+                Strings.t("s_games_only"),
+                Strings.t("s_merge_dup"),
                 Strings.t("a_motion"),
                 Strings.t("s_idle_saver"),
                 Strings.t("s_eco_mode"),
@@ -1036,11 +1117,14 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 fitNames[prefs.getCoverFit()],
                 ratioNames[prefs.getCardRatio()],
                 sizeNames[prefs.getCardSize()],
-                themeNames[prefs.getTheme()],
+                themeNames[Math.max(0, Math.min(themeNames.length - 1, prefs.getTheme()))],
+                layoutNames[Math.max(0, Math.min(2, prefs.getHeroLayout()))],
                 "dynamic".equals(prefs.getAccentMode()) ? Strings.t("accent_dynamic") : prefs.getAccentMode(),
                 prefs.isBackdropEnabled() ? Strings.t("on") : Strings.t("off"),
                 prefs.isShowBadges() ? Strings.t("on") : Strings.t("off"),
                 prefs.isShowStorage() ? Strings.t("on") : Strings.t("off"),
+                prefs.isGamesOnlyAll() ? Strings.t("on") : Strings.t("off"),
+                prefs.isMergeDuplicates() ? Strings.t("on") : Strings.t("off"),
                 motionNames[prefs.getMotionMode()],
                 prefs.isIdleSaver() ? Strings.t("on") : Strings.t("off"),
                 ecoNames[Math.max(0, Math.min(2, prefs.getEcoMode()))],
@@ -1053,16 +1137,19 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 case 0: prefs.setCoverFit((prefs.getCoverFit() + 1) % 3); panel = parent; openAppearancePanel(); break;
                 case 1: prefs.setCardRatio((prefs.getCardRatio() + 1) % 3); panel = parent; openAppearancePanel(); break;
                 case 2: prefs.setCardSize((prefs.getCardSize() + 1) % 3); panel = parent; openAppearancePanel(); break;
-                case 3: prefs.setTheme((prefs.getTheme() + 1) % 3); panel = parent; openAppearancePanel(); break;
-                case 4: openAccentPanel(); break;
-                case 5: prefs.setBackdropEnabled(!prefs.isBackdropEnabled()); panel = parent; openAppearancePanel(); break;
-                case 6: prefs.setShowBadges(!prefs.isShowBadges()); panel = parent; openAppearancePanel(); break;
-                case 7: prefs.setShowStorage(!prefs.isShowStorage()); panel = parent; openAppearancePanel(); break;
-                case 8: prefs.setMotionMode((prefs.getMotionMode() + 1) % 3); panel = parent; openAppearancePanel(); break;
-                case 9: prefs.setIdleSaver(!prefs.isIdleSaver()); panel = parent; openAppearancePanel(); break;
-                case 10: prefs.setEcoMode((prefs.getEcoMode() + 1) % 3); panel = parent; openAppearancePanel(); break;
-                case 11: pickWallpaper(); break;
-                case 12: prefs.setWallpaperPath(""); view.reloadWallpaper(); panel = parent; openAppearancePanel(); break;
+                case 3: prefs.setTheme((prefs.getTheme() + 1) % themeNames.length); panel = parent; openAppearancePanel(); break;
+                case 4: prefs.setHeroLayout((prefs.getHeroLayout() + 1) % 3); panel = parent; openAppearancePanel(); break;
+                case 5: openAccentPanel(); break;
+                case 6: prefs.setBackdropEnabled(!prefs.isBackdropEnabled()); panel = parent; openAppearancePanel(); break;
+                case 7: prefs.setShowBadges(!prefs.isShowBadges()); panel = parent; openAppearancePanel(); break;
+                case 8: prefs.setShowStorage(!prefs.isShowStorage()); panel = parent; openAppearancePanel(); break;
+                case 9: prefs.setGamesOnlyAll(!prefs.isGamesOnlyAll()); applyFilter(); panel = parent; openAppearancePanel(); break;
+                case 10: prefs.setMergeDuplicates(!prefs.isMergeDuplicates()); applyFilter(); panel = parent; openAppearancePanel(); break;
+                case 11: prefs.setMotionMode((prefs.getMotionMode() + 1) % 3); panel = parent; openAppearancePanel(); break;
+                case 12: prefs.setIdleSaver(!prefs.isIdleSaver()); panel = parent; openAppearancePanel(); break;
+                case 13: prefs.setEcoMode((prefs.getEcoMode() + 1) % 3); panel = parent; openAppearancePanel(); break;
+                case 14: pickWallpaper(); break;
+                case 15: prefs.setWallpaperPath(""); view.reloadWallpaper(); panel = parent; openAppearancePanel(); break;
             }
         }, parent);
     }
@@ -1098,6 +1185,7 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 Strings.t("c_sfx"),
                 Strings.t("c_sfx_vol"),
                 Strings.t("c_repeat"),
+                Strings.t("s_remap"),
                 Strings.t("c_guide")
         };
         String[] badges = {
@@ -1106,7 +1194,7 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                 prefs.isSfx() ? Strings.t("on") : Strings.t("off"),
                 vols[Math.max(0, Math.min(2, prefs.getSfxVolume()))],
                 sp[prefs.getRepeatSpeed()],
-                ""
+                "", ""
         };
         panel = new Models.Panel(Strings.t("s_controls"), null, entries, badges, i -> {
             if (i == 0) { prefs.setSwapAB(!prefs.isSwapAB()); sfxPlay(Sfx.TOGGLE); panel = parent; openControlsPanel(); }
@@ -1114,7 +1202,29 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
             else if (i == 2) { prefs.setSfx(!prefs.isSfx()); if (prefs.isSfx()) sfxPlay(Sfx.TOGGLE); panel = parent; openControlsPanel(); }
             else if (i == 3) { prefs.setSfxVolume((prefs.getSfxVolume() + 1) % 3); sfxPlay(Sfx.SELECT); panel = parent; openControlsPanel(); }
             else if (i == 4) { prefs.setRepeatSpeed((prefs.getRepeatSpeed() + 1) % 3); sfxPlay(Sfx.TOGGLE); panel = parent; openControlsPanel(); }
+            else if (i == 5) openRemapPanel();
             else showInfoDialog(Strings.t("c_guide"), Strings.t("guide_body"));
+        }, parent);
+    }
+
+    private void openRemapPanel() {
+        String[] btns = { "X", "Y", "L2", "R2", "L3", "R3" };
+        String[] defs = { "fav", "details", "sort", "search", "cats", "random" };
+        String[] acts = { "fav", "details", "sort", "search", "cats", "random", "grid", "insights" };
+        String[] entries = new String[btns.length];
+        String[] badges = new String[btns.length];
+        for (int i = 0; i < btns.length; i++) {
+            entries[i] = btns[i];
+            badges[i] = prefs.getButtonAction(btns[i], defs[i]);
+        }
+        Models.Panel parent = panel;
+        panel = new Models.Panel(Strings.t("s_remap"), null, entries, badges, i -> {
+            String cur = prefs.getButtonAction(btns[i], defs[i]);
+            int at = 0;
+            for (int k = 0; k < acts.length; k++) if (acts[k].equals(cur)) at = k;
+            prefs.setButtonAction(btns[i], acts[(at + 1) % acts.length]);
+            panel = parent;
+            openRemapPanel();
         }, parent);
     }
 
@@ -1490,13 +1600,25 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
     }
 
     private void openBackupPanel() {
-        String[] entries = { Strings.t("b_export"), Strings.t("b_import") };
-        panel = new Models.Panel(Strings.t("s_backup"), Prefs.backupDir().getAbsolutePath(), entries, null, i -> {
+        List<File> backups = prefs.listBackups();
+        String[] entries = {
+                Strings.t("b_export"),
+                Strings.t("b_import"),
+                Strings.t("s_backup_history"),
+                Strings.t("s_auto_backup")
+        };
+        String[] badges = {
+                "", "",
+                String.valueOf(backups.size()),
+                prefs.isAutoBackup() ? Strings.t("on") : Strings.t("off")
+        };
+        Models.Panel parent = panel;
+        panel = new Models.Panel(Strings.t("s_backup"), Prefs.backupDir().getAbsolutePath(), entries, badges, i -> {
             if (i == 0) {
-                int n = prefs.exportBackup();
+                int n = prefs.exportDatedBackup();
                 if (n >= 0) showBanner(Strings.t("b_export_ok") + n + Strings.t("b_covers_suffix"), -1f, 2600);
                 else showBanner(Strings.t("b_export_fail"), -1f, 2200);
-            } else {
+            } else if (i == 1) {
                 int n = prefs.importBackup();
                 if (n >= 0) {
                     images.clearAll();
@@ -1504,8 +1626,20 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
                     panel = null;
                     rescan();
                 } else showBanner(Strings.t("b_import_fail"), -1f, 2200);
+            } else if (i == 2) {
+                if (backups.isEmpty()) { showBanner(Strings.t("b_import_fail"), -1f, 2000); return; }
+                String[] names = new String[backups.size()];
+                for (int k = 0; k < backups.size(); k++) names[k] = backups.get(k).getName();
+                panel = new Models.Panel(Strings.t("s_backup_history"), names, idx -> {
+                    int n = prefs.importBackupFile(backups.get(idx));
+                    if (n >= 0) { images.clearAll(); showBanner(Strings.t("b_import_ok") + n + Strings.t("b_covers_suffix"), -1f, 2600); panel = null; rescan(); }
+                }, panel);
+            } else {
+                prefs.setAutoBackup(!prefs.isAutoBackup());
+                panel = parent;
+                openBackupPanel();
             }
-        }, panel);
+        }, parent);
     }
 
     private void openHomeChooser() {
@@ -1585,6 +1719,7 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         list.add(Strings.t("d_change_system")); acts.add(() -> chooseSystemFor(g));
         if (g.source != null) {
             list.add(Strings.t("d_emulator")); acts.add(() -> chooseEmulatorFor(g, g.system));
+            list.add(Strings.t("d_launch_args")); acts.add(() -> promptText(Strings.t("d_launch_args_hint"), prefs.getLaunchArgs(g.id), v -> prefs.setLaunchArgs(g.id, v)));
             list.add(Strings.t("d_verify_rom")); acts.add(() -> {
                 boolean ok = new File(g.source).exists();
                 g.missingRom = !ok;
