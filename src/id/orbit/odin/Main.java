@@ -120,7 +120,7 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         });
         scanner = new Scanner(this, prefs);
         scraper = new Scraper(this, prefs, images, this);
-        sfx = new Sfx(prefs);
+        sfx = new Sfx(this, prefs);
         ota = new OtaUpdater(this);
 
         view = new OrbitView(this, this);

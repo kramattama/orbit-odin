@@ -148,6 +148,8 @@ public final class OrbitView extends View {
     private boolean wifiOn = false;
     private String storageText = "";
 
+    private float touchDownX = 0f, touchDownY = 0f, lastDragY = 0f;
+    private boolean touchDragged = false;
     private int w = 1920, h = 1080;
     private float s = 1f;
     private Models.Panel shownPanel = null;
@@ -1284,9 +1286,35 @@ public final class OrbitView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (event.getAction() == MotionEvent.ACTION_UP) {
-            float x = event.getX();
-            float y = event.getY();
+        int act = event.getAction();
+        float x = event.getX();
+        float y = event.getY();
+        if (act == MotionEvent.ACTION_DOWN) {
+            touchDownX = x;
+            touchDownY = y;
+            lastDragY = y;
+            touchDragged = false;
+            return true;
+        }
+        if (act == MotionEvent.ACTION_MOVE) {
+            float dyTotal = Math.abs(y - touchDownY);
+            float dxTotal = Math.abs(x - touchDownX);
+            if (dyTotal > 18f * s || dxTotal > 18f * s) touchDragged = true;
+            Models.Panel pan = host.activePanel();
+            if (pan != null && touchDragged) {
+                float step = 84f * s;
+                float deltaY = lastDragY - y;
+                if (Math.abs(deltaY) >= step * 0.7f) {
+                    int rows = deltaY > 0 ? 1 : -1;
+                    pan.first = Math.max(0, Math.min(Math.max(0, pan.entries.length - 6), pan.first + rows));
+                    pan.at = Math.max(pan.first, Math.min(pan.entries.length - 1, pan.at + rows));
+                    lastDragY = y;
+                    invalidate();
+                }
+            }
+            return true;
+        }
+        if (act == MotionEvent.ACTION_UP && !touchDragged) {
             for (int i = hits.size() - 1; i >= 0; i--) {
                 Hit hit = hits.get(i);
                 if (hit.r.contains(x, y)) {
