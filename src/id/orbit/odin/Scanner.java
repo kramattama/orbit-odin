@@ -100,7 +100,8 @@ public final class Scanner {
             if (sysOverride != null && !sysOverride.isEmpty()) {
                 system = Models.SYS_NUP.equals(sysOverride) ? "Switch" : sysOverride;
             } else if (Registry.PEANUTS_PKG.equals(pkg)) {
-                system = "Switch";
+                // Peanuts Native is an emulator app, while .nup ROM files belong under Switch
+                system = Models.SYS_EMULATOR;
             } else if (Registry.EMU_PATTERN.matcher(pkg).find() || Registry.EMU_PATTERN.matcher(rawLabel).find()) {
                 system = Models.SYS_EMULATOR;
             } else if (ai.category == ApplicationInfo.CATEGORY_GAME
