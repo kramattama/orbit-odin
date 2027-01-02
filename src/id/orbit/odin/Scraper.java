@@ -275,22 +275,46 @@ public final class Scraper {
                 }
             }
 
-            // Secondary MediaWiki API fallback (finds box-art thumbnails missed by REST summary)
+            // Secondary fallback: try "<query> (video game)" via REST summary (returns fair-use box art!)
             if (wantCover && !gotCover) {
                 try {
-                    String apiUrl = "https://en.wikipedia.org/w/api.php?action=query&titles="
-                            + enc + "&prop=pageimages&piprop=thumbnail&pithumbsize=600&redirects=1&format=json";
-                    byte[] apiBody = httpGet(apiUrl, null);
-                    if (apiBody != null) {
-                        JSONObject ar = new JSONObject(new String(apiBody, StandardCharsets.UTF_8));
-                        JSONObject pages = ar.optJSONObject("query") != null
-                                ? ar.optJSONObject("query").optJSONObject("pages") : null;
-                        if (pages != null && pages.keys().hasNext()) {
-                            JSONObject pg = pages.optJSONObject(pages.keys().next());
-                            JSONObject th = pg != null ? pg.optJSONObject("thumbnail") : null;
-                            String src = th != null ? th.optString("source", "") : "";
-                            if (src.startsWith("https://upload.wikimedia.org/") && downloadImage(src, dest)) {
-                                gotCover = true;
+                    String q2 = URLEncoder.encode((query + " (video game)").replace(' ', '_'), "UTF-8");
+                    byte[] b2 = httpGet("https://en.wikipedia.org/api/rest_v1/page/summary/" + q2, null);
+                    if (b2 != null) {
+                        JSONObject j2 = new JSONObject(new String(b2, StandardCharsets.UTF_8));
+                        JSONObject th = j2.optJSONObject("thumbnail");
+                        JSONObject og = j2.optJSONObject("originalimage");
+                        String src = th != null ? th.optString("source", "") : (og != null ? og.optString("source", "") : "");
+                        if (src.startsWith("https://upload.wikimedia.org/") && downloadImage(src, dest)) {
+                            gotCover = true;
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            // Tertiary fallback: OpenSearch -> REST summary (Wikipedia pageimages skips fair-use covers!)
+            if (wantCover && !gotCover) {
+                try {
+                    String sUrl = "https://en.wikipedia.org/w/api.php?action=opensearch&limit=4&format=json&search="
+                            + URLEncoder.encode(query + " video game", "UTF-8");
+                    byte[] sBody = httpGet(sUrl, null);
+                    if (sBody != null) {
+                        JSONArray arr = new JSONArray(new String(sBody, StandardCharsets.UTF_8));
+                        JSONArray titles = arr.optJSONArray(1);
+                        if (titles != null) {
+                            for (int i = 0; i < titles.length() && !gotCover; i++) {
+                                String t = titles.optString(i, "");
+                                if (t.isEmpty()) continue;
+                                String encT = URLEncoder.encode(t.replace(' ', '_'), "UTF-8");
+                                byte[] b3 = httpGet("https://en.wikipedia.org/api/rest_v1/page/summary/" + encT, null);
+                                if (b3 != null) {
+                                    JSONObject j3 = new JSONObject(new String(b3, StandardCharsets.UTF_8));
+                                    JSONObject th = j3.optJSONObject("thumbnail");
+                                    String src = th != null ? th.optString("source", "") : "";
+                                    if (src.startsWith("https://upload.wikimedia.org/") && downloadImage(src, dest)) {
+                                        gotCover = true;
+                                    }
+                                }
                             }
                         }
                     }

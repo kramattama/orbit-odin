@@ -79,9 +79,9 @@ public final class Registry {
         title("io.github.acnhrecomp", "Animal Crossing: New Horizons", "Animal Crossing: New Horizons", "Switch");
         title("animalcrossing", "Animal Crossing: New Horizons", "Animal Crossing: New Horizons", "Switch");
         title("acnhrecomp", "Animal Crossing: New Horizons", "Animal Crossing: New Horizons", "Switch");
-        title("com.dsrnative.app", "Dark Souls Remastered", "Dark Souls", "Switch");
-        title("darksoulsremastered", "Dark Souls Remastered", "Dark Souls", "Switch");
-        title("darksoulsrem", "Dark Souls Remastered", "Dark Souls", "Switch");
+        title("com.dsrnative.app", "Dark Souls Remastered", "Dark Souls Remastered", "Switch");
+        title("darksoulsremastered", "Dark Souls Remastered", "Dark Souls Remastered", "Switch");
+        title("darksoulsrem", "Dark Souls Remastered", "Dark Souls Remastered", "Switch");
         title("com.pdg3android.xgowther2102", "Drakengard 3", "Drakengard 3", "PS3");
         title("drakengard3", "Drakengard 3", "Drakengard 3", "PS3");
         title("org.gt4revisited.gt4r", "Gran Turismo 4", "Gran Turismo 4", "PS2");
@@ -109,7 +109,8 @@ public final class Registry {
         title("com.matteljv.uno", "UNO", "Uno (video game)", "Android");
         title("uno", "UNO", "Uno (video game)", "Android");
         title("com.pokedaisy.app", "PokeDaisy", "Pokémon", "Android");
-        title("org.nx2a.t010062e01fe0c000", "Switch Native Port", "", "Switch");
+        title("org.nx2a.t010062e01fe0c000", "Digimon Story: Time Stranger", "Digimon Story: Time Stranger", "Switch");
+        title("digimonstorytimestranger", "Digimon Story: Time Stranger", "Digimon Story: Time Stranger", "Switch");
 
         // Switch title ID mappings (verified against actual Odin 2 pack/game.tsv metadata!)
         title("01007ef00011e000", "The Legend of Zelda: Breath of the Wild", "The Legend of Zelda: Breath of the Wild", "Switch");

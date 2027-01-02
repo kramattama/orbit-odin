@@ -102,24 +102,26 @@ public final class CoverSearch {
                 }
             }
 
-            // 3. Wikipedia REST + Search images (multiple matches)
+            // 3. Wikipedia OpenSearch -> REST Summary (returns fair-use video game box art!)
             try {
-                String wq = URLEncoder.encode(Registry.wikiQueryFor(g) + " video game", "UTF-8");
-                byte[] wb = httpGet("https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch="
-                        + wq + "&gsrlimit=6&prop=pageimages&piprop=thumbnail|original&pithumbsize=500&format=json", null);
-                if (wb != null) {
-                    JSONObject qObj = new JSONObject(new String(wb, StandardCharsets.UTF_8)).optJSONObject("query");
-                    JSONObject pages = qObj != null ? qObj.optJSONObject("pages") : null;
-                    if (pages != null) {
-                        java.util.Iterator<String> it = pages.keys();
-                        while (it.hasNext() && out.size() < 12) {
-                            JSONObject pg = pages.optJSONObject(it.next());
-                            if (pg == null) continue;
-                            String pTitle = pg.optString("title", "Wikipedia");
-                            JSONObject th = pg.optJSONObject("thumbnail");
-                            String src = th != null ? th.optString("source", "") : "";
-                            if (src.startsWith("https://upload.wikimedia.org/")) {
-                                out.add(new Candidate("Wikipedia", pTitle, src));
+                String wq = URLEncoder.encode(Registry.wikiQueryFor(g), "UTF-8");
+                byte[] sb = httpGet("https://en.wikipedia.org/w/api.php?action=opensearch&limit=5&format=json&search=" + wq, null);
+                if (sb != null) {
+                    JSONArray arr = new JSONArray(new String(sb, StandardCharsets.UTF_8));
+                    JSONArray titles = arr.optJSONArray(1);
+                    if (titles != null) {
+                        for (int i = 0; i < titles.length() && out.size() < 10; i++) {
+                            String pTitle = titles.optString(i, "");
+                            if (pTitle.isEmpty()) continue;
+                            byte[] sumB = httpGet("https://en.wikipedia.org/api/rest_v1/page/summary/"
+                                    + URLEncoder.encode(pTitle.replace(' ', '_'), "UTF-8"), null);
+                            if (sumB != null) {
+                                JSONObject sj = new JSONObject(new String(sumB, StandardCharsets.UTF_8));
+                                JSONObject th = sj.optJSONObject("thumbnail");
+                                String src = th != null ? th.optString("source", "") : "";
+                                if (src.startsWith("https://upload.wikimedia.org/")) {
+                                    out.add(new Candidate("Wikipedia", pTitle, src));
+                                }
                             }
                         }
                     }
