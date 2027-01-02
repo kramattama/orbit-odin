@@ -375,6 +375,18 @@ public final class Scanner {
         g.genre = prefs.getGameGenre(g.id);
         g.developer = prefs.getGameDev(g.id);
         g.missingRom = (g.source != null && !new File(g.source).exists());
+        long seenAt = prefs.getFirstSeen(g.id);
+        long nowMs = System.currentTimeMillis();
+        if (seenAt <= 0L) {
+            // For brand-new files/apps, check file/install timestamp when available
+            long ts = (g.source != null) ? new File(g.source).lastModified() : 0L;
+            if (ts <= 0L && g.pkg != null) {
+                try { ts = pm.getPackageInfo(g.pkg, 0).firstInstallTime; } catch (Exception ignored) {}
+            }
+            seenAt = ts > 0L ? ts : nowMs;
+            prefs.setFirstSeen(g.id, seenAt);
+        }
+        g.isNew = (nowMs - seenAt) < (7L * 24L * 3600_000L);
 
         File cov = new File(covDir, g.coverKey() + ".jpg");
         g.hasCover = cov.exists() && cov.length() > 500;

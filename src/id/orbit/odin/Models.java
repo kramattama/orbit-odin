@@ -75,6 +75,7 @@ public final class Models {
         public String year;         // release year e.g. "2017"
         public String genre;        // e.g. "Action RPG"
         public String developer;    // e.g. "Nintendo EPD"
+        public boolean isNew;       // added within last 7 days
         public List<GameEntry> versions; // merged duplicate versions when Merge Duplicates is ON
 
         public String coverKey() {

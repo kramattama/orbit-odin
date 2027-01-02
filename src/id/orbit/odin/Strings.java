@@ -390,6 +390,59 @@ public final class Strings {
         p("d_choose_version", "Choose version to launch", "Pilih versi untuk dimainkan");
         p("s_web_qr", "Scan QR to open Web Manager", "Pindai QR untuk membuka Web Manager");
 
+        // v3.1.0 Categorized Settings Hub & New Features
+        p("cat_visual", "Display & Themes", "Tampilan & Tema");
+        p("cat_visual_sub", "Layout, colors, text size, wallpaper", "Tata letak, warna, ukuran teks");
+        p("cat_library", "Library & Collections", "Koleksi & Pustaka");
+        p("cat_library_sub", "Scan, filters, tabs, systems, folders", "Pindai, filter, tab, sistem, folder");
+        p("cat_audio", "Audio & Controls", "Audio & Kontrol");
+        p("cat_audio_sub", "SFX, BGM, haptics, button remap", "SFX, BGM, getaran, tombol");
+        p("cat_media", "Covers & Achievements", "Cover & Pencapaian");
+        p("cat_media_sub", "Batch scrape, SteamGridDB, RetroAch", "Unduh cover, SteamGridDB, RA");
+        p("cat_odin", "Odin 2 & System", "Odin 2 & Sistem");
+        p("cat_odin_sub", "Setup wizard, Home lock, PIN, access", "Wizard, Home, PIN, izin file");
+        p("cat_data", "Data, Profiles & Web", "Data, Profil & Web");
+        p("cat_data_sub", "Insights, profiles, backup, Wi-Fi", "Statistik, profil, cadangan, Wi-Fi");
+        p("cat_about", "Updates & About", "Pembaruan & Tentang");
+        p("cat_about_sub", "OTA update, What's New, info", "Update OTA, fitur baru, info");
+
+        p("s_setup_wizard", "Odin 2 Setup Wizard", "Wizard Pengaturan Odin 2");
+        p("s_setup_apply", "Apply all fixes now", "Terapkan semua perbaikan");
+        p("s_setup_export", "Export Odin2-Setup.ps1", "Ekspor Odin2-Setup.ps1");
+        p("s_setup_ok", "All Odin 2 settings applied!", "Semua pengaturan Odin 2 diterapkan!");
+        p("s_setup_adb_hint", "Exported /sdcard/Orbit/Odin2-Setup.ps1 for one-time ADB grant.", "Diekspor ke /sdcard/Orbit/Odin2-Setup.ps1 untuk izin ADB sekali saja.");
+        p("s_profiles", "User profiles", "Profil pemain");
+        p("s_profile_new", "+ New profile", "+ Profil baru");
+        p("s_profile_switched", "Active profile: ", "Profil aktif: ");
+        p("s_custom_themes", "Load JSON theme", "Muat tema JSON");
+        p("s_sync_dir", "Cloud / Syncthing folder", "Folder sinkronisasi / Cloud");
+        p("s_sync_dir_hint", "Path e.g. /sdcard/Syncthing/Orbit", "Path mis. /sdcard/Syncthing/Orbit");
+        p("s_whats_new", "What's new in v3.1.0", "Yang baru di v3.1.0");
+        p("d_backup_save", "Backup game save", "Cadangkan save game");
+        p("d_save_ok", "Save backed up · ", "Save dicadangkan · ");
+        p("d_save_none", "No save folder detected", "Folder save tidak ditemukan");
+        p("d_media_open", "Screenshots gallery", "Galeri screenshot");
+        p("d_media_none_short", "No screenshots in /sdcard/Orbit/media/", "Belum ada screenshot di /sdcard/Orbit/media/");
+        p("whats_new_body",
+                "Orbit v3.1.0 Highlights:\n\n"
+                + "• Cleaner 7-category Settings Hub with larger, easier-to-read text\n"
+                + "• Full Cinematic & Compact Split Hero layouts\n"
+                + "• Live .mp4 Hero video preview + Screenshot gallery\n"
+                + "• GPU RenderEffect blur (Android 12+)\n"
+                + "• Odin 2 One-Tap Setup Wizard & 1-Tap Save Backup\n"
+                + "• Hardware telemetry (Battery °C / Watts / CPU) in Insights\n"
+                + "• Multi-Profile support & custom JSON theme loader\n"
+                + "• Animated R3 game roulette + NEW badge",
+                "Pembaruan Orbit v3.1.0:\n\n"
+                + "• Menu Pengaturan baru 7 kategori yang rapi & teks lebih besar\n"
+                + "• Layout Hero Sinematik & Compact Split penuh\n"
+                + "• Preview video .mp4 di latar Hero + Galeri screenshot\n"
+                + "• Blur latar GPU RenderEffect (Android 12+)\n"
+                + "• Wizard Pengaturan Odin 2 & 1-Tap Cadangan Save\n"
+                + "• Telemetri suhu baterai/watt/CPU di Statistik\n"
+                + "• Multi-Profil pemain & pemuat tema JSON kustom\n"
+                + "• Animasi roulette game acak (R3) + badge NEW");
+
         ms("tab_all", "Semua"); ms("tab_fav", "Kegemaran"); ms("tab_recent", "Terkini"); ms("tab_continue", "Sambung");
         ms("play", "Main"); ms("favorite", "Kegemaran"); ms("details", "Butiran"); ms("settings", "Tetapan");
         ms("grid", "Grid"); ms("shelf", "Rak"); ms("back", "Kembali"); ms("select", "Pilih");

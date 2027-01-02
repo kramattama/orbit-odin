@@ -69,6 +69,11 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
     private OtaUpdater.ReleaseInfo pendingUpdate = null;
     private final List<String> failedScrapes = new ArrayList<>();
     private OrbitView view;
+    private android.widget.FrameLayout rootFrame;
+    private android.view.TextureView videoView;
+    private android.media.MediaPlayer previewMp;
+    private String playingVideoPath = "";
+    private boolean rouletteRunning = false;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newSingleThreadExecutor();
     private final Random rng = new Random();
@@ -139,8 +144,28 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         });
 
         view = new OrbitView(this, this);
-        setContentView(view);
+        // Layer muted .mp4 video preview TextureView underneath OrbitView
+        rootFrame = new android.widget.FrameLayout(this);
+        videoView = new android.view.TextureView(this);
+        videoView.setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener() {
+            @Override public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture st, int w, int h) { updateHeroVideo(); }
+            @Override public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture st, int w, int h) {}
+            @Override public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture st) { stopHeroVideo(); return true; }
+            @Override public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture st) {}
+        });
+        rootFrame.addView(videoView, new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        rootFrame.addView(view, new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(rootFrame);
         applyImmersive();
+
+        // One-time "What's New" dialog after upgrading to a new version
+        String curVer = ota.currentVersion();
+        if (!curVer.equals(prefs.getLastSeenVersion())) {
+            prefs.setLastSeenVersion(curVer);
+            ui.postDelayed(() -> showInfoDialog(Strings.t("s_whats_new"), Strings.t("whats_new_body")), 900L);
+        }
 
         IntentFilter f = new IntentFilter();
         f.addAction(Intent.ACTION_PACKAGE_ADDED);
@@ -230,6 +255,7 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
     protected void onPause() {
         super.onPause();
         if (bgm != null) bgm.onPause();
+        stopHeroVideo();
         Models.GameEntry cur = currentGame();
         if (cur != null) prefs.setLastGameId(cur.id);
         prefs.setLastTab(currentTab);
@@ -248,6 +274,7 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         if (coverSearch != null) coverSearch.shutdown();
         if (retroAch != null) retroAch.shutdown();
         if (webManager != null) webManager.stop();
+        stopHeroVideo();
         bg.shutdownNow();
     }
 
@@ -525,6 +552,7 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         tabFocus = false;
         applyFilter();
         view.snapScroll();
+        updateHeroVideo();
         sfxPlay(Sfx.TAB);
         if (prefs.isHaptics()) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
     }
@@ -537,6 +565,7 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
             pos = index;
             tabFocus = false;
             feedback(false);
+            updateHeroVideo();
             view.triggerRedraw();
         }
     }
@@ -579,6 +608,7 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
 
     @Override public void onToggleGrid() {
         prefs.setGridView(!prefs.isGridView());
+        updateHeroVideo();
         sfxPlay(Sfx.TOGGLE);
         if (prefs.isHaptics()) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         view.triggerRedraw();
@@ -662,6 +692,12 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
             else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) { view.setPickerAt(view.pickerAt() + 1); sfxPlay(Sfx.NAV); }
             else if (code == KeyEvent.KEYCODE_DPAD_UP) { view.setPickerAt(view.pickerAt() - 4); sfxPlay(Sfx.NAV); }
             else if (code == KeyEvent.KEYCODE_DPAD_DOWN) { view.setPickerAt(view.pickerAt() + 4); sfxPlay(Sfx.NAV); }
+            return true;
+        }
+        if (view != null && view.isGalleryOpen()) {
+            if (code == KeyEvent.KEYCODE_BACK || code == backCode || code == confirmCode) { view.closeGallery(); sfxPlay(Sfx.BACK); }
+            else if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_BUTTON_L1) { view.stepGallery(-1); sfxPlay(Sfx.NAV); }
+            else if (code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_BUTTON_R1) { view.stepGallery(1); sfxPlay(Sfx.NAV); }
             return true;
         }
         if (view != null && view.isQrOpen()) {
@@ -849,12 +885,69 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         onSelectTab(idx);
     }
 
+    private void updateHeroVideo() {
+        Models.GameEntry cur = currentGame();
+        if (cur == null || prefs.isGridView() || videoView == null || !videoView.isAvailable()) {
+            stopHeroVideo();
+            return;
+        }
+        File mp4 = MediaHelper.videoPreviewFor(cur);
+        if (mp4 == null || !mp4.exists()) {
+            stopHeroVideo();
+            return;
+        }
+        String path = mp4.getAbsolutePath();
+        if (path.equals(playingVideoPath)) return;
+        stopHeroVideo();
+        try {
+            previewMp = new android.media.MediaPlayer();
+            previewMp.setSurface(new android.view.Surface(videoView.getSurfaceTexture()));
+            previewMp.setDataSource(path);
+            previewMp.setVolume(0f, 0f);
+            previewMp.setLooping(true);
+            previewMp.setOnPreparedListener(mp -> {
+                mp.start();
+                if (view != null) view.setVideoActive(true);
+            });
+            previewMp.prepareAsync();
+            playingVideoPath = path;
+        } catch (Exception e) {
+            stopHeroVideo();
+        }
+    }
+
+    private void stopHeroVideo() {
+        playingVideoPath = "";
+        if (previewMp != null) {
+            try { previewMp.stop(); } catch (Exception ignored) {}
+            try { previewMp.release(); } catch (Exception ignored) {}
+            previewMp = null;
+        }
+        if (view != null) view.setVideoActive(false);
+    }
+
     private void pickRandomGame() {
-        if (visibleGames.isEmpty()) return;
-        pos = rng.nextInt(visibleGames.size());
+        if (visibleGames.isEmpty() || rouletteRunning) return;
+        rouletteRunning = true;
         tabFocus = false;
-        feedback(true);
-        view.triggerRedraw();
+        final int steps = 10 + rng.nextInt(6);
+        final int[] curStep = {0};
+        final Runnable spin = new Runnable() {
+            @Override public void run() {
+                pos = rng.nextInt(visibleGames.size());
+                sfxPlay(Sfx.NAV);
+                view.triggerRedraw();
+                curStep[0]++;
+                if (curStep[0] < steps) {
+                    ui.postDelayed(this, 45L + curStep[0] * 18L);
+                } else {
+                    rouletteRunning = false;
+                    sfxPlay(Sfx.FAV_ON);
+                    updateHeroVideo();
+                }
+            }
+        };
+        ui.post(spin);
     }
 
     private void openCategoryPicker() {
@@ -886,99 +979,277 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
     }
 
     private void openSettingsInternal() {
+        String langLabel = Strings.getLanguage().toUpperCase(Locale.US);
         Models.FocusAudit fa = Focus.audit(this, allGames);
-        int hiddenCount = prefs.getHiddenIds().size();
-        int dupCount = countDuplicates();
-        String langLabel = Strings.isIndonesian() ? "ID" : "EN";
+        OdinSetup.Status os = OdinSetup.inspect(this, allGames);
+        boolean odinOk = os.hideNavBar && os.policyHasOrbit && os.missingFocusCount == 0;
 
         String[] entries = {
-                Strings.t("s_language"),
-                Strings.t("s_appearance"),
-                Strings.t("s_controls"),
-                Strings.t("s_bgm"),
-                Strings.t("s_insights"),
-                Strings.t("s_tabs"),
-                Strings.t("s_scrape_batch"),
-                Strings.t("s_scrape_settings"),
-                Strings.t("s_ra"),
-                Strings.t("s_web"),
-                Strings.t("quick_filter"),
-                Strings.t("s_collections"),
-                Strings.t("s_duplicates"),
-                Strings.t("s_focus"),
-                Strings.t("s_rescan"),
-                Strings.t("s_systems"),
-                Strings.t("s_add_system"),
-                Strings.t("s_add_folder"),
-                Strings.t("s_manage_folders"),
-                Strings.t("s_sys_apps"),
-                Strings.t("s_hidden"),
-                Strings.t("s_kiosk"),
-                Strings.t("s_backup"),
-                Strings.t("s_launcher"),
-                Strings.t("s_ota"),
-                Strings.t("s_about"),
-                Strings.t("s_permission")
+                Strings.t("cat_visual") + "\n" + Strings.t("cat_visual_sub"),
+                Strings.t("cat_library") + "\n" + Strings.t("cat_library_sub"),
+                Strings.t("cat_audio") + "\n" + Strings.t("cat_audio_sub"),
+                Strings.t("cat_media") + "\n" + Strings.t("cat_media_sub"),
+                Strings.t("cat_odin") + "\n" + Strings.t("cat_odin_sub"),
+                Strings.t("cat_data") + "\n" + Strings.t("cat_data_sub"),
+                Strings.t("cat_about") + "\n" + Strings.t("cat_about_sub")
         };
         String[] badges = {
-                langLabel, "", "",
-                prefs.isBgmEnabled() ? (bgm.trackCount() > 0 ? Strings.t("on") : "0") : Strings.t("off"),
-                "", "",
-                scraper.isBatchRunning() ? "…" : (failedScrapes.isEmpty() ? "" : ("!" + failedScrapes.size())),
-                "",
-                retroAch.configured() ? Strings.t("on") : Strings.t("off"),
-                webManager.isRunning() ? "ON" : "OFF",
-                "",
-                String.valueOf(prefs.getCollections().size()),
-                String.valueOf(dupCount),
-                fa.supported ? (fa.missingGames.isEmpty() ? "OK" : ("+" + fa.missingGames.size())) : "—",
-                "", String.valueOf(systems.size()), "", "",
-                String.valueOf(prefs.getExtraRoots().size()),
-                prefs.isShowSystemApps() ? Strings.t("on") : Strings.t("off"),
-                String.valueOf(hiddenCount),
-                prefs.isKioskEnabled() ? Strings.t("on") : Strings.t("off"),
-                "",
-                isDefaultHome() ? "OK" : "—",
-                pendingUpdate != null ? ("v" + pendingUpdate.version) : ("v" + ota.currentVersion()),
-                "",
-                Environment.isExternalStorageManager() ? "OK" : "!"
+                langLabel,
+                String.valueOf(allGames.size()),
+                prefs.isSfx() ? Strings.t("on") : Strings.t("off"),
+                failedScrapes.isEmpty() ? "" : ("!" + failedScrapes.size()),
+                odinOk ? "OK" : "!",
+                prefs.getActiveProfile(),
+                pendingUpdate != null ? ("v" + pendingUpdate.version) : ("v" + ota.currentVersion())
         };
         sfxPlay(Sfx.PANEL_OPEN);
         panel = new Models.Panel(Strings.t("settings"), "Orbit v" + ota.currentVersion(), entries, badges, idx -> {
             switch (idx) {
-                case 0: openLanguagePanel(); break;
-                case 1: openAppearancePanel(); break;
-                case 2: openControlsPanel(); break;
-                case 3: openBgmPanel(); break;
-                case 4: panel = null; view.setInsightsOpen(true); break;
-                case 5: openTabsPanel(); break;
-                case 6: openBatchScrapePanel(); break;
-                case 7: openScraperSettingsPanel(); break;
-                case 8: openRaPanel(); break;
-                case 9: toggleWebManager(); break;
-                case 10: openQuickFilterPanel(); break;
-                case 11: openCollectionsPanel(); break;
-                case 12: openDuplicatesPanel(); break;
-                case 13: openFocusPanel(); break;
-                case 14: panel = null; rescan(); break;
-                case 15: openSystemsPanel(""); break;
-                case 16: promptAddSystem(); break;
-                case 17: openFolderBrowser(null); break;
-                case 18: openManageFoldersPanel(); break;
-                case 19: prefs.setShowSystemApps(!prefs.isShowSystemApps()); panel = null; rescan(); break;
-                case 20: openHiddenPanel(); break;
-                case 21: promptText(Strings.t("kiosk_set"), prefs.getKioskPin(), v -> {
-                    prefs.setKioskPin(v == null ? "" : v.trim());
-                    showBanner(Strings.t("kiosk_saved"), -1f, 1800);
-                }); break;
-                case 22: openBackupPanel(); break;
-                case 23: openHomeChooser(); break;
-                case 24: openOtaPanel(); break;
-                case 25: showInfoDialog(Strings.t("s_about"), Strings.t("about_body")); break;
-                case 26: requestAllFilesPermission(); break;
+                case 0: openVisualCategory(); break;
+                case 1: openLibraryCategory(); break;
+                case 2: openAudioCategory(); break;
+                case 3: openMediaCategory(); break;
+                case 4: openOdinCategory(); break;
+                case 5: openDataCategory(); break;
+                case 6: openAboutCategory(); break;
             }
         }, null);
         view.triggerRedraw();
+    }
+
+    private void openVisualCategory() {
+        Models.Panel parent = panel;
+        String[] fontNames = { Strings.t("font_small"), Strings.t("font_normal"), Strings.t("font_large") };
+        float fs = prefs.getFontScale();
+        int fi = fs < 0.96f ? 0 : (fs > 1.06f ? 2 : 1);
+        String[] entries = {
+                Strings.t("s_language"),
+                Strings.t("s_appearance"),
+                Strings.t("s_font_scale"),
+                Strings.t("s_custom_themes"),
+                Strings.t("s_gpu_blur")
+        };
+        String[] badges = {
+                Strings.getLanguage().toUpperCase(Locale.US),
+                "",
+                fontNames[fi],
+                prefs.getCustomThemePath().isEmpty() ? Strings.t("off") : Strings.t("on"),
+                prefs.isGpuBlur() ? Strings.t("on") : Strings.t("off")
+        };
+        panel = new Models.Panel(Strings.t("cat_visual"), Strings.t("cat_visual_sub"), entries, badges, i -> {
+            if (i == 0) openLanguagePanel();
+            else if (i == 1) openAppearancePanel();
+            else if (i == 2) {
+                float next = fi == 0 ? 1.0f : (fi == 1 ? 1.12f : 0.92f);
+                prefs.setFontScale(next);
+                panel = parent;
+                openVisualCategory();
+            } else if (i == 3) openCustomThemePicker();
+            else { prefs.setGpuBlur(!prefs.isGpuBlur()); panel = parent; openVisualCategory(); }
+        }, parent);
+    }
+
+    private void openCustomThemePicker() {
+        List<File> themes = ThemeLoader.listThemes();
+        String[] entries = new String[themes.size() + 1];
+        entries[0] = Strings.t("none");
+        for (int i = 0; i < themes.size(); i++) entries[i + 1] = themes.get(i).getName();
+        Models.Panel parent = panel;
+        panel = new Models.Panel(Strings.t("s_custom_themes"), ThemeLoader.themesDir().getAbsolutePath(), entries, null, i -> {
+            prefs.setCustomThemePath(i == 0 ? "" : themes.get(i - 1).getAbsolutePath());
+            view.reloadCustomTheme();
+            panel = parent;
+        }, parent);
+    }
+
+    private void openLibraryCategory() {
+        Models.Panel parent = panel;
+        String[] entries = {
+                Strings.t("s_rescan"),
+                Strings.t("quick_filter"),
+                Strings.t("s_tabs"),
+                Strings.t("s_collections"),
+                Strings.t("s_duplicates"),
+                Strings.t("s_hidden"),
+                Strings.t("s_sys_apps"),
+                Strings.t("s_systems"),
+                Strings.t("s_add_system"),
+                Strings.t("s_add_folder"),
+                Strings.t("s_manage_folders")
+        };
+        String[] badges = {
+                "", "", "",
+                String.valueOf(prefs.getCollections().size()),
+                String.valueOf(countDuplicates()),
+                String.valueOf(prefs.getHiddenIds().size()),
+                prefs.isShowSystemApps() ? Strings.t("on") : Strings.t("off"),
+                String.valueOf(systems.size()), "", "",
+                String.valueOf(prefs.getExtraRoots().size())
+        };
+        panel = new Models.Panel(Strings.t("cat_library"), Strings.t("cat_library_sub"), entries, badges, i -> {
+            switch (i) {
+                case 0: panel = null; rescan(); break;
+                case 1: openQuickFilterPanel(); break;
+                case 2: openTabsPanel(); break;
+                case 3: openCollectionsPanel(); break;
+                case 4: openDuplicatesPanel(); break;
+                case 5: openHiddenPanel(); break;
+                case 6: prefs.setShowSystemApps(!prefs.isShowSystemApps()); panel = null; rescan(); break;
+                case 7: openSystemsPanel(""); break;
+                case 8: promptAddSystem(); break;
+                case 9: openFolderBrowser(null); break;
+                case 10: openManageFoldersPanel(); break;
+            }
+        }, parent);
+    }
+
+    private void openAudioCategory() {
+        Models.Panel parent = panel;
+        String[] entries = { Strings.t("s_controls"), Strings.t("s_bgm"), Strings.t("s_remap") };
+        String[] badges = { "", prefs.isBgmEnabled() ? Strings.t("on") : Strings.t("off"), "" };
+        panel = new Models.Panel(Strings.t("cat_audio"), Strings.t("cat_audio_sub"), entries, badges, i -> {
+            if (i == 0) openControlsPanel();
+            else if (i == 1) openBgmPanel();
+            else openRemapPanel();
+        }, parent);
+    }
+
+    private void openMediaCategory() {
+        Models.Panel parent = panel;
+        String[] entries = {
+                Strings.t("s_scrape_batch"),
+                Strings.t("s_scrape_settings"),
+                Strings.t("s_ra")
+        };
+        String[] badges = {
+                scraper.isBatchRunning() ? "…" : (failedScrapes.isEmpty() ? "" : ("!" + failedScrapes.size())),
+                "",
+                retroAch.configured() ? Strings.t("on") : Strings.t("off")
+        };
+        panel = new Models.Panel(Strings.t("cat_media"), Strings.t("cat_media_sub"), entries, badges, i -> {
+            if (i == 0) openBatchScrapePanel();
+            else if (i == 1) openScraperSettingsPanel();
+            else openRaPanel();
+        }, parent);
+    }
+
+    private void openOdinCategory() {
+        Models.Panel parent = panel;
+        OdinSetup.Status st = OdinSetup.inspect(this, allGames);
+        String[] entries = {
+                Strings.t("s_setup_wizard"),
+                Strings.t("s_focus"),
+                Strings.t("s_launcher"),
+                Strings.t("s_kiosk"),
+                Strings.t("s_permission")
+        };
+        String[] badges = {
+                (st.hideNavBar && st.policyHasOrbit) ? "OK" : "!",
+                st.focusSupported ? (st.missingFocusCount == 0 ? "OK" : ("+" + st.missingFocusCount)) : "—",
+                isDefaultHome() ? "OK" : "—",
+                prefs.isKioskEnabled() ? Strings.t("on") : Strings.t("off"),
+                Environment.isExternalStorageManager() ? "OK" : "!"
+        };
+        panel = new Models.Panel(Strings.t("cat_odin"), Strings.t("cat_odin_sub"), entries, badges, i -> {
+            if (i == 0) openSetupWizardPanel();
+            else if (i == 1) openFocusPanel();
+            else if (i == 2) openHomeChooser();
+            else if (i == 3) promptText(Strings.t("kiosk_set"), prefs.getKioskPin(), v -> {
+                prefs.setKioskPin(v == null ? "" : v.trim());
+                showBanner(Strings.t("kiosk_saved"), -1f, 1800);
+            });
+            else requestAllFilesPermission();
+        }, parent);
+    }
+
+    private void openSetupWizardPanel() {
+        Models.Panel parent = panel;
+        OdinSetup.Status st = OdinSetup.inspect(this, allGames);
+        String sub = "NavBar: " + (st.hideNavBar ? "Hidden" : "Shown")
+                + " · Policy: " + (st.policyHasOrbit ? "OK" : "!")
+                + " · Focus: " + (st.missingFocusCount == 0 ? "OK" : ("+" + st.missingFocusCount));
+        String[] entries = { Strings.t("s_setup_apply"), Strings.t("s_setup_export") };
+        panel = new Models.Panel(Strings.t("s_setup_wizard"), sub, entries, null, i -> {
+            if (i == 0) {
+                if (OdinSetup.applyAll(this, allGames)) showBanner(Strings.t("s_setup_ok"), -1f, 2200);
+                else { OdinSetup.exportAdbSetupScript(); showBanner(Strings.t("s_setup_adb_hint"), -1f, 3400); }
+                panel = parent;
+                openSetupWizardPanel();
+            } else {
+                OdinSetup.exportAdbSetupScript();
+                showBanner(Strings.t("s_setup_adb_hint"), -1f, 3000);
+            }
+        }, parent);
+    }
+
+    private void openDataCategory() {
+        Models.Panel parent = panel;
+        String[] entries = {
+                Strings.t("s_insights"),
+                Strings.t("s_profiles"),
+                Strings.t("s_backup"),
+                Strings.t("s_sync_dir"),
+                Strings.t("s_web")
+        };
+        String[] badges = {
+                "",
+                prefs.getActiveProfile(),
+                String.valueOf(prefs.listBackups().size()),
+                prefs.getCustomBackupDir().isEmpty() ? Strings.t("auto") : Strings.t("custom"),
+                webManager.isRunning() ? "ON" : "OFF"
+        };
+        panel = new Models.Panel(Strings.t("cat_data"), Strings.t("cat_data_sub"), entries, badges, i -> {
+            if (i == 0) { panel = null; view.setInsightsOpen(true); }
+            else if (i == 1) openProfilesPanel();
+            else if (i == 2) openBackupPanel();
+            else if (i == 3) promptText(Strings.t("s_sync_dir_hint"), prefs.getCustomBackupDir(), v -> {
+                prefs.setCustomBackupDir(v);
+                showBanner(Strings.t("save"), -1f, 1500);
+            });
+            else toggleWebManager();
+        }, parent);
+    }
+
+    private void openProfilesPanel() {
+        List<String> list = new ArrayList<>(prefs.getProfiles());
+        String[] entries = new String[list.size() + 1];
+        String[] badges = new String[list.size() + 1];
+        entries[0] = Strings.t("s_profile_new");
+        badges[0] = "";
+        for (int i = 0; i < list.size(); i++) {
+            entries[i + 1] = list.get(i);
+            badges[i + 1] = list.get(i).equals(prefs.getActiveProfile()) ? "✓" : "";
+        }
+        Models.Panel parent = panel;
+        panel = new Models.Panel(Strings.t("s_profiles"), prefs.getActiveProfile(), entries, badges, i -> {
+            if (i == 0) {
+                promptText(Strings.t("s_profile_new"), "", v -> {
+                    if (v != null && !v.trim().isEmpty()) {
+                        prefs.setActiveProfile(v.trim());
+                        showBanner(Strings.t("s_profile_switched") + v.trim(), -1f, 2000);
+                        panel = null;
+                        rescan();
+                    }
+                });
+            } else {
+                String pName = list.get(i - 1);
+                prefs.setActiveProfile(pName);
+                showBanner(Strings.t("s_profile_switched") + pName, -1f, 2000);
+                panel = null;
+                rescan();
+            }
+        }, parent);
+    }
+
+    private void openAboutCategory() {
+        Models.Panel parent = panel;
+        String[] entries = { Strings.t("s_ota"), Strings.t("s_whats_new"), Strings.t("s_about") };
+        String[] badges = { pendingUpdate != null ? ("v" + pendingUpdate.version) : ("v" + ota.currentVersion()), "", "" };
+        panel = new Models.Panel(Strings.t("cat_about"), "Orbit v" + ota.currentVersion(), entries, badges, i -> {
+            if (i == 0) openOtaPanel();
+            else if (i == 1) showInfoDialog(Strings.t("s_whats_new"), Strings.t("whats_new_body"));
+            else showInfoDialog(Strings.t("s_about"), Strings.t("about_body"));
+        }, parent);
     }
 
     private void openBgmPanel() {
@@ -1687,6 +1958,18 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         List<Runnable> acts = new ArrayList<>();
 
         list.add(Strings.t("d_play")); acts.add(() -> { panel = null; onLaunchCurrent(); });
+        list.add(Strings.t("d_media_open")); acts.add(() -> {
+            List<File> shots = MediaHelper.screenshotsFor(g);
+            if (shots.isEmpty()) showBanner(Strings.t("d_media_none_short"), -1f, 2400);
+            else { panel = null; view.showGallery(shots); }
+        });
+        if (SaveBackup.detectSaveDir(g) != null) {
+            list.add(Strings.t("d_backup_save")); acts.add(() -> {
+                int n = SaveBackup.backupGameSave(g);
+                if (n >= 0) showBanner(Strings.t("d_save_ok") + n, -1f, 2200);
+                else showBanner(Strings.t("d_save_none"), -1f, 2000);
+            });
+        }
         list.add(Strings.t("d_cover_picker")); acts.add(() -> openCoverPickerFor(g));
         list.add(Strings.t("d_fetch_online")); acts.add(() -> { panel = null; scraper.fetchOne(g, systems, true); showBanner(g.title + "…", -1f, 1500); });
         list.add(Strings.t("d_wiki_query")); acts.add(() -> promptText(Strings.t("d_wiki_query"), Registry.wikiQueryFor(g), v -> {

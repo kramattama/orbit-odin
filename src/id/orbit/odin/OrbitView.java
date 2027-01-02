@@ -85,9 +85,15 @@ public final class OrbitView extends View {
     private VelocityTracker velocityTracker = null;
     private boolean flingActive = false;
 
-    // QR Web Manager overlay state
+    // QR Web Manager & Screenshot Gallery overlay state
     private String qrUrl = null;
     private boolean[][] qrMatrix = null;
+    private List<java.io.File> galleryFiles = null;
+    private int galleryIdx = 0;
+    private Bitmap galleryBmp = null;
+    private String galleryLoadedPath = "";
+    private String customThemeLoaded = "";
+    private boolean videoActive = false;
 
     // Cached screen shaders (eliminates per-frame GC pauses!)
     private Shader cachedScrimH = null;
@@ -182,6 +188,37 @@ public final class OrbitView extends View {
         setDefaultFocusHighlightEnabled(false);
     }
 
+    public boolean isGalleryOpen() { return galleryFiles != null && !galleryFiles.isEmpty(); }
+    public void showGallery(List<java.io.File> files) {
+        this.galleryFiles = files;
+        this.galleryIdx = 0;
+        this.galleryBmp = null;
+        this.galleryLoadedPath = "";
+        markUserActivity();
+    }
+    public void stepGallery(int dir) {
+        if (galleryFiles == null || galleryFiles.isEmpty()) return;
+        galleryIdx = (galleryIdx + dir + galleryFiles.size()) % galleryFiles.size();
+        galleryLoadedPath = "";
+        markUserActivity();
+    }
+    public void closeGallery() {
+        galleryFiles = null;
+        galleryBmp = null;
+        galleryLoadedPath = "";
+        markUserActivity();
+    }
+    public void setVideoActive(boolean active) {
+        if (this.videoActive != active) {
+            this.videoActive = active;
+            invalidate();
+        }
+    }
+    public void reloadCustomTheme() {
+        customThemeLoaded = "__reload__";
+        invalidate();
+    }
+
     public boolean isQrOpen() { return qrUrl != null; }
     public void showQrOverlay(String url) {
         this.qrUrl = url;
@@ -256,6 +293,10 @@ public final class OrbitView extends View {
 
     private void refreshThemeColors() {
         themeEngine.apply(host.prefs().getTheme());
+        String ctPath = host.prefs().getCustomThemePath();
+        if (ctPath != null && !ctPath.isEmpty()) {
+            ThemeLoader.applyJson(new java.io.File(ctPath), themeEngine);
+        }
         bgBase = themeEngine.bgBase;
         bgCard = themeEngine.bgCard;
         bgPanel = themeEngine.bgPanel;
@@ -480,6 +521,11 @@ public final class OrbitView extends View {
             drawQrOverlay(c);
         }
 
+        // 10. Screenshot Gallery slideshow overlay
+        if (galleryFiles != null && !galleryFiles.isEmpty()) {
+            drawGalleryOverlay(c);
+        }
+
         // Advance OverScroller touch momentum fling
         if (flingActive && scroller.computeScrollOffset()) {
             if (host.prefs().isGridView()) {
@@ -498,23 +544,28 @@ public final class OrbitView extends View {
     }
 
     private void drawBackground(Canvas c, Models.GameEntry cur, float dt, float timeSec, boolean dynamic, boolean animate) {
-        c.drawColor(bgBase);
+        if (videoActive) {
+            // Keep center transparent so underlying muted .mp4 TextureView shines through!
+            c.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR);
+        } else {
+            c.drawColor(bgBase);
+        }
 
         // Custom wallpaper (if configured) takes priority behind dim scrim
         String wpPath = host.prefs().getWallpaperPath();
-        if (!wpPath.equals(loadedWallpaperPath)) {
+        if (!videoActive && !wpPath.equals(loadedWallpaperPath)) {
             loadedWallpaperPath = wpPath;
             customWallpaper = null;
             if (!wpPath.isEmpty()) {
                 customWallpaper = ImageStore.decodeSampled(new java.io.File(wpPath), 1280, 720);
             }
         }
-        if (customWallpaper != null && !customWallpaper.isRecycled()) {
+        if (!videoActive && customWallpaper != null && !customWallpaper.isRecycled()) {
             imgPaint.setAlpha(Math.max(40, 255 - host.prefs().getWallpaperDim()));
             dstRect.set(0, 0, w, h);
             c.drawBitmap(customWallpaper, null, dstRect, imgPaint);
             imgPaint.setAlpha(255);
-        } else if (cur != null && host.prefs().isBackdropEnabled()) {
+        } else if (!videoActive && cur != null && host.prefs().isBackdropEnabled()) {
             Bitmap bg = host.images().getBackdrop(cur);
             if (bg != curBackdropRef && bg != null && !bg.isRecycled()) {
                 prevBackdrop = curBackdropRef;
@@ -746,15 +797,41 @@ public final class OrbitView extends View {
 
     private void drawHero(Canvas c, Models.GameEntry cur, int pos, int total, float heroT, float timeSec, boolean dynamic) {
         if (cur == null) return;
+        float fs = host.prefs().getFontScale();
+        int layout = host.prefs().getHeroLayout();
         float left = 64f * s;
-        float rightArtW = 310f * s;
-        float rightArtH = 420f * s;
         float floatY = dynamic ? (float) Math.sin(timeSec * 1.65f) * 6.5f * s : 0f;
         float slideY = (1f - heroT) * 26f * s;
-        float artX = w - 110f * s - rightArtW;
-        float artY = 148f * s + floatY + (1f - heroT) * 20f * s;
 
-        // Right-side Hero Cover with breathing glow + scale pop + glossy sheen sweep!
+        float rightArtW, rightArtH, artX, artY, maxTextW, y;
+        if (layout == ThemeEngine.LAYOUT_COMPACT) {
+            // Compact Split: large vertical cover on LEFT, rich info stack on RIGHT!
+            rightArtW = 290f * s;
+            rightArtH = 395f * s;
+            artX = left;
+            artY = 148f * s + floatY + (1f - heroT) * 16f * s;
+            left = artX + rightArtW + 58f * s;
+            maxTextW = w - left - 76f * s;
+            y = 208f * s + slideY;
+        } else if (layout == ThemeEngine.LAYOUT_CINEMATIC) {
+            // Cinematic: oversized right art blended wide, sleek lower-left title!
+            rightArtW = 540f * s;
+            rightArtH = 440f * s;
+            artX = w - 70f * s - rightArtW;
+            artY = 130f * s + floatY * 0.7f;
+            maxTextW = Math.max(420f * s, artX - left - 36f * s);
+            y = 250f * s + slideY;
+        } else {
+            // Classic Shelf
+            rightArtW = 310f * s;
+            rightArtH = 420f * s;
+            artX = w - 110f * s - rightArtW;
+            artY = 148f * s + floatY + (1f - heroT) * 20f * s;
+            maxTextW = artX - left - 64f * s;
+            y = 212f * s + slideY;
+        }
+
+        // Hero Cover with breathing glow + scale pop + glossy sheen sweep!
         float heroScale = 0.96f + 0.04f * heroT + (dynamic ? focusPop * 0.03f : 0f);
         float hw = rightArtW * heroScale;
         float hh = rightArtH * heroScale;
@@ -765,10 +842,8 @@ public final class OrbitView extends View {
         tmpRect.set(hx, hy, hx + hw, hy + hh);
         drawGameArt(c, cur, tmpRect, 22f * s, false, dynamic ? sheenProgress : 1f, timeSec);
 
-        // Left-side text area with smooth entrance slide & fade
+        // Text area with larger, crisp typography
         int tAlpha = Math.round(255 * Math.max(0.15f, heroT));
-        float maxTextW = artX - left - 64f * s;
-        float y = 212f * s + slideY;
 
         String kicker = cur.system.toUpperCase();
         if (cur.metaSource != null && !cur.metaSource.isEmpty()) {
@@ -816,15 +891,15 @@ public final class OrbitView extends View {
             mx = drawMetaChip(c, mx, y, "♥ " + Strings.t("tab_fav"), withAlpha(curAccent, Math.round(45 * heroT)), withAlpha(curAccent, tAlpha));
         }
 
-        // Description
-        y += 50f * s;
+        // Description (larger & easier to read!)
+        y += 52f * s;
         String desc = (cur.desc != null && !cur.desc.trim().isEmpty()) ? cur.desc.trim() : Strings.t("no_desc");
         p.setTypeface(normal);
-        p.setTextSize(23f * s);
-        p.setColor(withAlpha(inkMuted, Math.round(220 * heroT)));
+        p.setTextSize(26f * s * fs);
+        p.setColor(withAlpha(inkMuted, Math.round(235 * heroT)));
         for (String dl : wrapText(desc, maxTextW, 2, p)) {
             c.drawText(dl, left, y, p);
-            y += 32f * s;
+            y += 35f * s * fs;
         }
 
         // Buttons row
@@ -1070,16 +1145,25 @@ public final class OrbitView extends View {
         if (host.prefs().isShowBadges()) {
             String badge = Registry.shortBadge(g.system, host.systems());
             p.setTypeface(bold);
-            p.setTextSize(13f * s);
-            float bw = p.measureText(badge) + 12f * s;
-            float bh = 20f * s;
+            p.setTextSize(15f * s);
+            float bw = p.measureText(badge) + 16f * s;
+            float bh = 24f * s;
             float bx = r.left + 8f * s;
             float by = r.top + 8f * s;
-            p.setColor(0x9E0C1018);
+            p.setColor(0xBC0C1018);
             clipRect.set(bx, by, bx + bw, by + bh);
-            c.drawRoundRect(clipRect, 6f * s, 6f * s, p);
-            p.setColor(withAlpha(inkMain, 230));
-            c.drawText(badge, bx + 6f * s, by + 14.5f * s, p);
+            c.drawRoundRect(clipRect, 7f * s, 7f * s, p);
+            p.setColor(0xFFFFFFFF);
+            c.drawText(badge, bx + 8f * s, by + 17.5f * s, p);
+            if (g.isNew) {
+                float nx = bx + bw + 6f * s;
+                float nw = p.measureText("NEW") + 12f * s;
+                p.setColor(0xEE1FA67A);
+                clipRect.set(nx, by, nx + nw, by + bh);
+                c.drawRoundRect(clipRect, 7f * s, 7f * s, p);
+                p.setColor(0xFFFFFFFF);
+                c.drawText("NEW", nx + 6f * s, by + 17.5f * s, p);
+            }
         }
 
         float ix = r.right - 22f * s;
@@ -1308,7 +1392,8 @@ public final class OrbitView extends View {
         p.setColor(withAlpha(0xFF000000, Math.round(165 * t)));
         c.drawRect(0, 0, w, h, p);
 
-        float panelW = 700f * s;
+        float fs = host.prefs().getFontScale();
+        float panelW = 790f * s;
         float pad = 28f * s;
         float px = w - panelW - pad + (1f - t) * (panelW + 80f * s);
         float py = 24f * s;
@@ -1319,39 +1404,39 @@ public final class OrbitView extends View {
         c.drawRoundRect(tmpRect, 28f * s, 28f * s, p);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(2f * s);
-        p.setColor(0x30FFFFFF);
+        p.setColor(0x36FFFFFF);
         c.drawRoundRect(tmpRect, 28f * s, 28f * s, p);
         p.setStyle(Paint.Style.FILL);
 
         hits.add(new Hit(0, 0, px, h, host::onPanelBack));
 
-        float innerX = px + 40f * s;
-        float innerW = panelW - 80f * s;
-        float ty = py + 62f * s;
+        float innerX = px + 44f * s;
+        float innerW = panelW - 88f * s;
+        float ty = py + 66f * s;
         p.setTypeface(bold);
-        p.setTextSize(34f * s);
+        p.setTextSize(38f * s * fs);
         p.setColor(inkMain);
-        c.drawText(ellipsize(panel.title, innerW - 90f * s, p), innerX, ty, p);
+        c.drawText(ellipsize(panel.title, innerW - 100f * s, p), innerX, ty, p);
 
         if (panel.entries.length > 0) {
             String cnt = (panel.at + 1) + " / " + panel.entries.length;
             p.setTypeface(medium);
-            p.setTextSize(21f * s);
+            p.setTextSize(23f * s * fs);
             p.setColor(inkMuted);
-            c.drawText(cnt, px + panelW - 40f * s - p.measureText(cnt), ty - 4f * s, p);
+            c.drawText(cnt, px + panelW - 44f * s - p.measureText(cnt), ty - 4f * s, p);
         }
 
         if (panel.subtitle != null && !panel.subtitle.isEmpty()) {
-            ty += 34f * s;
+            ty += 38f * s;
             p.setTypeface(normal);
-            p.setTextSize(19f * s);
+            p.setTextSize(22f * s * fs);
             p.setColor(curAccent);
             c.drawText(ellipsize(panel.subtitle, innerW, p), innerX, ty, p);
         }
 
         float listTop = ty + 32f * s;
-        float listBot = py + ph - 88f * s;
-        float rowH = 74f * s;
+        float listBot = py + ph - 92f * s;
+        float rowH = 88f * s;
         float rowGap = 10f * s;
         int visibleRows = Math.max(1, (int) ((listBot - listTop) / (rowH + rowGap)));
         panel.scroll(visibleRows);
@@ -1367,24 +1452,42 @@ public final class OrbitView extends View {
             boolean sel = (idx == panel.at);
             tmpRect.set(innerX - 10f * s + rowOffset, ry, innerX + innerW + 10f * s + rowOffset, ry + rowH);
             if (sel) {
-                p.setColor(withAlpha(0xFF202B3F, rowAlpha));
-                c.drawRoundRect(tmpRect, 16f * s, 16f * s, p);
+                p.setColor(withAlpha(themeEngine.isLight ? 0xFFE3EAF6 : 0xFF202B3F, rowAlpha));
+                c.drawRoundRect(tmpRect, 18f * s, 18f * s, p);
                 p.setColor(withAlpha(curAccent, rowAlpha));
-                clipRect.set(tmpRect.left, ry + 14f * s, tmpRect.left + 6f * s, ry + rowH - 14f * s);
-                c.drawRoundRect(clipRect, 3f * s, 3f * s, p);
+                clipRect.set(tmpRect.left, ry + 16f * s, tmpRect.left + 7f * s, ry + rowH - 16f * s);
+                c.drawRoundRect(clipRect, 4f * s, 4f * s, p);
             }
+            String rawEntry = panel.entries[idx];
+            // Support "Title\nSubtitle" two-line panel rows for super intuitive Settings Hub!
+            String mainText = rawEntry;
+            String subText = null;
+            int nl = rawEntry.indexOf('\n');
+            if (nl > 0) {
+                mainText = rawEntry.substring(0, nl);
+                subText = rawEntry.substring(nl + 1);
+            }
+
             String badge = (panel.badges != null && idx < panel.badges.length) ? panel.badges[idx] : null;
-            float textMaxW = innerW - (badge != null ? 130f * s : 24f * s);
+            float textMaxW = innerW - (badge != null && !badge.isEmpty() ? 160f * s : 32f * s);
             p.setTypeface(sel ? bold : medium);
-            p.setTextSize(25f * s);
+            p.setTextSize(29f * s * fs);
             p.setColor(withAlpha(sel ? curAccent : inkMain, rowAlpha));
-            c.drawText(ellipsize(panel.entries[idx], textMaxW, p), innerX + 12f * s + rowOffset, ry + rowH * 0.5f + 8f * s, p);
+            if (subText != null) {
+                c.drawText(ellipsize(mainText, textMaxW, p), innerX + 16f * s + rowOffset, ry + 38f * s, p);
+                p.setTypeface(normal);
+                p.setTextSize(21f * s * fs);
+                p.setColor(withAlpha(inkMuted, rowAlpha));
+                c.drawText(ellipsize(subText, textMaxW, p), innerX + 16f * s + rowOffset, ry + 68f * s, p);
+            } else {
+                c.drawText(ellipsize(mainText, textMaxW, p), innerX + 16f * s + rowOffset, ry + rowH * 0.5f + 10f * s, p);
+            }
 
             if (badge != null && !badge.isEmpty()) {
-                p.setTypeface(medium);
-                p.setTextSize(19f * s);
-                p.setColor(withAlpha(inkMuted, rowAlpha));
-                c.drawText(badge, innerX + innerW - 8f * s - p.measureText(badge) + rowOffset, ry + rowH * 0.5f + 7f * s, p);
+                p.setTypeface(bold);
+                p.setTextSize(22f * s * fs);
+                p.setColor(withAlpha(sel ? curAccent : inkMuted, rowAlpha));
+                c.drawText(badge, innerX + innerW - 10f * s - p.measureText(badge) + rowOffset, ry + rowH * 0.5f + 8f * s, p);
             }
             final int pickIdx = idx;
             hits.add(new Hit(tmpRect.left, tmpRect.top, tmpRect.right, tmpRect.bottom, () -> host.onPanelPick(pickIdx)));
@@ -1457,6 +1560,31 @@ public final class OrbitView extends View {
         p.setColor(inkMuted);
         String hint = Strings.t("s_web_qr");
         c.drawText(hint, (w - p.measureText(hint)) * 0.5f, by + boxH - 44f * s, p);
+    }
+
+    private void drawGalleryOverlay(Canvas c) {
+        p.setColor(0xEB05070C);
+        c.drawRect(0, 0, w, h, p);
+        java.io.File curF = galleryFiles.get(galleryIdx);
+        if (!curF.getAbsolutePath().equals(galleryLoadedPath)) {
+            galleryLoadedPath = curF.getAbsolutePath();
+            galleryBmp = ImageStore.decodeSampled(curF, 1440, 810);
+        }
+        if (galleryBmp != null && !galleryBmp.isRecycled()) {
+            tmpRect.set(80f * s, 90f * s, w - 80f * s, h - 100f * s);
+            ImageStore.computeRects(galleryBmp, tmpRect, Prefs.FIT_CONTAIN, srcRect, dstRect);
+            c.drawBitmap(galleryBmp, srcRect, dstRect, imgPaint);
+        }
+        p.setTypeface(bold);
+        p.setTextSize(26f * s);
+        p.setColor(inkMain);
+        String cap = curF.getName() + "  (" + (galleryIdx + 1) + "/" + galleryFiles.size() + ")";
+        c.drawText(cap, (w - p.measureText(cap)) * 0.5f, 58f * s, p);
+        drawHint(c, 80f * s, h - 38f * s, "B", Strings.t("close"), false, this::closeGallery);
+        drawHintRight(c, w - 80f * s, h - 38f * s, "L1/R1", "Prev / Next", false, () -> stepGallery(1));
+        hits.add(new Hit(0, 0, w * 0.35f, h, () -> stepGallery(-1)));
+        hits.add(new Hit(w * 0.65f, 0, w, h, () -> stepGallery(1)));
+        hits.add(new Hit(w * 0.35f, 0, w * 0.65f, h, this::closeGallery));
     }
 
     @Override
@@ -1572,7 +1700,12 @@ public final class OrbitView extends View {
         p.setTypeface(medium);
         p.setTextSize(22f * s);
         p.setColor(curAccent);
-        String totStr = totalMs > 0 ? Strings.formatDuration(totalMs) : Strings.t("never_played");
+        MediaHelper.HardwareStats hw = MediaHelper.readHardware(getContext());
+        String hwText = (hw.batteryTempC > 0 ? String.format("%.1f°C", hw.batteryTempC) : "")
+                + (hw.powerWatts > 0.2f ? String.format(" · %.1fW", hw.powerWatts) : "")
+                + (!hw.cpuTemp.isEmpty() ? (" · CPU " + hw.cpuTemp) : "");
+        String totStr = (totalMs > 0 ? Strings.formatDuration(totalMs) : Strings.t("never_played"))
+                + (!hwText.isEmpty() ? ("   |   " + hwText) : "");
         c.drawText(totStr, px + pw - 48f * s - p.measureText(totStr), py + 68f * s, p);
 
         // Left column: Top 5 Games

@@ -169,8 +169,26 @@ public final class Prefs {
     public boolean isPeanutAppOnly(String id) { return sp.getBoolean("papp@" + id, false); }
     public void setPeanutAppOnly(String id, boolean b) { sp.edit().putBoolean("papp@" + id, b).apply(); }
 
-    public boolean isFavorite(String id) { return sp.getBoolean("fav@" + id, false); }
-    public void setFavorite(String id, boolean b) { sp.edit().putBoolean("fav@" + id, b).apply(); }
+    // User profile prefix for favorites, collections & stats
+    public String getActiveProfile() { return sp.getString("activeProfile", "Default"); }
+    public void setActiveProfile(String name) {
+        String clean = (name == null || name.trim().isEmpty()) ? "Default" : name.trim();
+        Set<String> all = getProfiles();
+        all.add(clean);
+        sp.edit().putString("activeProfile", clean).putStringSet("profiles", all).apply();
+    }
+    public Set<String> getProfiles() {
+        Set<String> s = new LinkedHashSet<>(sp.getStringSet("profiles", Collections.emptySet()));
+        s.add("Default");
+        return s;
+    }
+    private String profKey(String base) {
+        String prof = getActiveProfile();
+        return "Default".equals(prof) ? base : (prof + ":" + base);
+    }
+
+    public boolean isFavorite(String id) { return sp.getBoolean(profKey("fav@" + id), false); }
+    public void setFavorite(String id, boolean b) { sp.edit().putBoolean(profKey("fav@" + id), b).apply(); }
 
     public boolean isHidden(String id) { return sp.getBoolean("hide@" + id, false); }
     public void setHidden(String id, boolean b) { sp.edit().putBoolean("hide@" + id, b).apply(); }
@@ -193,16 +211,28 @@ public final class Prefs {
         ed.apply();
     }
 
-    // Play stats & playtime tracking
-    public int getPlays(String id) { return sp.getInt("plays@" + id, 0); }
-    public long getLastPlayed(String id) { return sp.getLong("last@" + id, 0L); }
-    public long getPlaytimeMs(String id) { return sp.getLong("ptime@" + id, 0L); }
+    public long getFirstSeen(String id) { return sp.getLong("seen@" + id, 0L); }
+    public void setFirstSeen(String id, long t) { sp.edit().putLong("seen@" + id, t).apply(); }
+
+    public String getCustomThemePath() { return sp.getString("customThemePath", ""); }
+    public void setCustomThemePath(String p) { putOrRemove("customThemePath", p); }
+
+    public String getCustomBackupDir() { return sp.getString("customBackupDir", ""); }
+    public void setCustomBackupDir(String p) { putOrRemove("customBackupDir", p); }
+
+    public String getLastSeenVersion() { return sp.getString("lastSeenVersion", ""); }
+    public void setLastSeenVersion(String v) { sp.edit().putString("lastSeenVersion", v).apply(); }
+
+    // Play stats & playtime tracking (per active profile!)
+    public int getPlays(String id) { return sp.getInt(profKey("plays@" + id), 0); }
+    public long getLastPlayed(String id) { return sp.getLong(profKey("last@" + id), 0L); }
+    public long getPlaytimeMs(String id) { return sp.getLong(profKey("ptime@" + id), 0L); }
 
     public void recordLaunch(String id) {
         long now = System.currentTimeMillis();
         sp.edit()
-                .putInt("plays@" + id, getPlays(id) + 1)
-                .putLong("last@" + id, now)
+                .putInt(profKey("plays@" + id), getPlays(id) + 1)
+                .putLong(profKey("last@" + id), now)
                 .putString("activeGame", id)
                 .putLong("activeStart", now)
                 .apply();
@@ -216,7 +246,7 @@ public final class Prefs {
         SharedPreferences.Editor ed = sp.edit().remove("activeGame").remove("activeStart");
         // Clamp reasonable session duration: >10s and <12h
         if (delta >= 10_000L && delta <= 12 * 3600_000L) {
-            ed.putLong("ptime@" + activeId, getPlaytimeMs(activeId) + delta);
+            ed.putLong(profKey("ptime@" + activeId), getPlaytimeMs(activeId) + delta);
         } else {
             delta = 0L;
         }
@@ -225,7 +255,7 @@ public final class Prefs {
     }
 
     public void resetStats(String id) {
-        sp.edit().remove("plays@" + id).remove("last@" + id).remove("ptime@" + id).apply();
+        sp.edit().remove(profKey("plays@" + id)).remove(profKey("last@" + id)).remove(profKey("ptime@" + id)).apply();
     }
 
     // Extra ROM folders
@@ -458,16 +488,26 @@ public final class Prefs {
         return dir;
     }
 
+    public File backupDirActive() {
+        String custom = getCustomBackupDir();
+        if (!custom.isEmpty()) {
+            File f = new File(custom);
+            if (!f.exists()) f.mkdirs();
+            if (f.exists() && f.isDirectory()) return f;
+        }
+        return backupDir();
+    }
+
     public static File backupDir() {
         File dir = new File(Environment.getExternalStorageDirectory(), BACKUP_DIR_NAME);
         if (!dir.exists()) dir.mkdirs();
         return dir;
     }
 
-    /** Export all SharedPreferences + covers into /sdcard/Orbit/backup/. Returns count of covers copied or -1 on error. */
+    /** Export all SharedPreferences + covers into /sdcard/Orbit/backup/ (or custom sync folder). */
     public int exportBackup() {
         try {
-            File bDir = backupDir();
+            File bDir = backupDirActive();
             JSONObject root = new JSONObject();
             root.put("version", 2);
             root.put("exportedAt", System.currentTimeMillis());
@@ -514,10 +554,10 @@ public final class Prefs {
         }
     }
 
-    /** Restore SharedPreferences + covers from /sdcard/Orbit/backup/. Returns count of covers restored or -1 on error. */
+    /** Restore SharedPreferences + covers from active backup dir. Returns count of covers restored or -1 on error. */
     public int importBackup() {
         try {
-            File bDir = backupDir();
+            File bDir = backupDirActive();
             File jsonFile = new File(bDir, BACKUP_FILE);
             if (!jsonFile.exists()) return -1;
             byte[] data = readAll(jsonFile);
