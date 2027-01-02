@@ -687,6 +687,7 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
         // Overlay intercepts: Insights & In-App Cover Picker
         if (view != null && view.isPickerOpen()) {
             if (code == KeyEvent.KEYCODE_BACK || code == backCode) { view.closeCoverPicker(); sfxPlay(Sfx.BACK); }
+            else if (code == KeyEvent.KEYCODE_BUTTON_X) { view.triggerPickerSearch(); sfxPlay(Sfx.SELECT); }
             else if (code == confirmCode || code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) { view.confirmCoverPicker(); sfxPlay(Sfx.SELECT); }
             else if (code == KeyEvent.KEYCODE_DPAD_LEFT) { view.setPickerAt(view.pickerAt() - 1); sfxPlay(Sfx.NAV); }
             else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) { view.setPickerAt(view.pickerAt() + 1); sfxPlay(Sfx.NAV); }
@@ -2159,28 +2160,42 @@ public final class Main extends Activity implements OrbitView.Host, Scraper.Call
     }
 
     private void openCoverPickerFor(Models.GameEntry g) {
+        openCoverPickerWithQuery(g, Registry.wikiQueryFor(g));
+    }
+
+    private void openCoverPickerWithQuery(Models.GameEntry g, String initialQuery) {
         panel = null;
         showBanner(Strings.t("picker_searching"), -1f, 0);
-        coverSearch.search(g, systems, cands -> ui.post(() -> {
-            showBanner(null, -1f, 0);
-            if (cands.isEmpty()) {
-                showBanner(Strings.t("picker_none"), -1f, 2200);
-                return;
+        view.setPickerSearchAction(() -> promptText(Strings.t("search"), initialQuery, q -> {
+            if (q != null && !q.trim().isEmpty()) {
+                prefs.setWikiOverride(g.id, q.trim());
+                g.wikiTitle = q.trim();
+                openCoverPickerWithQuery(g, q.trim());
             }
-            view.showCoverPicker(cands, idx -> {
-                CoverSearch.Candidate chosen = cands.get(idx);
-                coverSearch.applyCandidate(chosen, images.coverFileFor(g), (ok, src) -> ui.post(() -> {
-                    if (ok) {
-                        g.hasCover = true;
-                        g.metaSource = src;
-                        prefs.setMetaSource(g.id, src);
-                        images.evict(g);
-                        showBanner(Strings.t("d_cover_saved"), -1f, 1600);
-                        view.triggerRedraw();
-                    }
-                }));
-            }, null);
         }));
+        coverSearch.searchWithQuery(g, initialQuery, systems, new CoverSearch.SearchCallback() {
+            @Override public void onResults(List<CoverSearch.Candidate> cands) {
+                ui.post(() -> {
+                    showBanner(null, -1f, 0);
+                    view.showCoverPicker(cands, idx -> {
+                        CoverSearch.Candidate chosen = cands.get(idx);
+                        coverSearch.applyCandidate(chosen, images.coverFileFor(g), (ok, src) -> ui.post(() -> {
+                            if (ok) {
+                                g.hasCover = true;
+                                g.metaSource = src;
+                                prefs.setMetaSource(g.id, src);
+                                images.evict(g);
+                                showBanner(Strings.t("d_cover_saved"), -1f, 1600);
+                                view.triggerRedraw();
+                            }
+                        }));
+                    }, null);
+                });
+            }
+            @Override public void onPreviewLoaded() {
+                ui.post(() -> view.triggerRedraw());
+            }
+        });
     }
 
     private void pickWallpaper() {

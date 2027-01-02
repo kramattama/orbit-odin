@@ -36,7 +36,7 @@ public final class Scraper {
         void onRateLimited();
     }
 
-    private static final String USER_AGENT = "OrbitOdin/2.0 (personal handheld frontend; Android)";
+    private static final String USER_AGENT = "OrbitOdin/3.2 (https://github.com/kramattama/orbit-odin; handheld-frontend)";
     private final Prefs prefs;
     private final ImageStore images;
     private final Callback callback;
@@ -132,7 +132,16 @@ public final class Scraper {
             }
         }
 
-        // 2. Libretro Thumbnails public box art archive
+        // 2. Steam Store public search -> official 600x900 portrait box art (FREE, no API key, zero 429!)
+        if (needCover) {
+            if (trySteamStore(g, covFile)) {
+                coverUpdated = true;
+                needCover = false;
+                coverSource = "Steam";
+            }
+        }
+
+        // 3. Libretro Thumbnails public box art archive
         if (needCover) {
             if (tryLibretro(g, systems, covFile)) {
                 coverUpdated = true;
@@ -141,7 +150,7 @@ public final class Scraper {
             }
         }
 
-        // 3. Wikipedia REST API (provides synopsis + fallback cover)
+        // 4. Wikipedia REST API + fuzzy MediaWiki list=search fallback (synopsis + cover)
         boolean needDesc = (g.desc == null || g.desc.trim().isEmpty());
         if (needCover || needDesc) {
             String wikiSrc = tryWikipedia(g, covFile, needCover, needDesc);
@@ -184,6 +193,29 @@ public final class Scraper {
             String imgUrl = gData.getJSONObject(0).optString("url", "");
             if (imgUrl.startsWith("https://")) {
                 return downloadImage(imgUrl, dest);
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    private boolean trySteamStore(Models.GameEntry g, File dest) {
+        try {
+            String q = URLEncoder.encode(g.title, "UTF-8");
+            byte[] sj = httpGet("https://store.steampowered.com/api/storesearch/?term=" + q + "&l=english&cc=US", null);
+            if (sj == null) return false;
+            JSONArray items = new JSONObject(new String(sj, StandardCharsets.UTF_8)).optJSONArray("items");
+            if (items == null || items.length() == 0) return false;
+            String want = Registry.norm(g.title);
+            for (int i = 0; i < Math.min(3, items.length()); i++) {
+                JSONObject o = items.getJSONObject(i);
+                String name = o.optString("name", "");
+                String got = Registry.norm(name);
+                // Guard against unrelated Steam matches: require strong title overlap
+                if (!got.equals(want) && !got.contains(want) && !want.contains(got)) continue;
+                int appid = o.optInt("id", 0);
+                if (appid <= 0) continue;
+                String portUrl = "https://cdn.cloudflare.steamstatic.com/steam/apps/" + appid + "/library_600x900.jpg";
+                if (downloadImage(portUrl, dest)) return true;
             }
         } catch (Exception ignored) {}
         return false;
@@ -292,26 +324,29 @@ public final class Scraper {
                 } catch (Exception ignored) {}
             }
 
-            // Tertiary fallback: OpenSearch -> REST summary (Wikipedia pageimages skips fair-use covers!)
+            // Tertiary fallback: fuzzy MediaWiki list=search -> REST summary (handles missing colons/accents!)
             if (wantCover && !gotCover) {
                 try {
-                    String sUrl = "https://en.wikipedia.org/w/api.php?action=opensearch&limit=4&format=json&search="
+                    String sUrl = "https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=4&format=json&srsearch="
                             + URLEncoder.encode(query + " video game", "UTF-8");
                     byte[] sBody = httpGet(sUrl, null);
                     if (sBody != null) {
-                        JSONArray arr = new JSONArray(new String(sBody, StandardCharsets.UTF_8));
-                        JSONArray titles = arr.optJSONArray(1);
-                        if (titles != null) {
-                            for (int i = 0; i < titles.length() && !gotCover; i++) {
-                                String t = titles.optString(i, "");
+                        JSONObject qObj = new JSONObject(new String(sBody, StandardCharsets.UTF_8)).optJSONObject("query");
+                        JSONArray hits = qObj != null ? qObj.optJSONArray("search") : null;
+                        if (hits != null) {
+                            for (int i = 0; i < hits.length() && !gotCover; i++) {
+                                String t = hits.getJSONObject(i).optString("title", "");
                                 if (t.isEmpty()) continue;
+                                try { Thread.sleep(160L); } catch (InterruptedException ignored) {}
                                 String encT = URLEncoder.encode(t.replace(' ', '_'), "UTF-8");
                                 byte[] b3 = httpGet("https://en.wikipedia.org/api/rest_v1/page/summary/" + encT, null);
                                 if (b3 != null) {
                                     JSONObject j3 = new JSONObject(new String(b3, StandardCharsets.UTF_8));
+                                    if ("disambiguation".equals(j3.optString("type"))) continue;
                                     JSONObject th = j3.optJSONObject("thumbnail");
                                     String src = th != null ? th.optString("source", "") : "";
-                                    if (src.startsWith("https://upload.wikimedia.org/") && downloadImage(src, dest)) {
+                                    if (src.startsWith("https://upload.wikimedia.org/") && !src.toLowerCase().contains(".svg")
+                                            && downloadImage(src, dest)) {
                                         gotCover = true;
                                     }
                                 }

@@ -174,6 +174,7 @@ public final class OrbitView extends View {
     private int pickerAt = 0;
     private Models.Pick pickerSelect = null;
     private Runnable pickerClose = null;
+    private Runnable pickerSearchAction = null;
     private int w = 1920, h = 1080;
     private float s = 1f;
     private Models.Panel shownPanel = null;
@@ -259,6 +260,8 @@ public final class OrbitView extends View {
         pickerAt = Math.max(0, Math.min(pickerItems.size() - 1, i));
         markUserActivity();
     }
+    public void setPickerSearchAction(Runnable r) { this.pickerSearchAction = r; }
+    public void triggerPickerSearch() { if (pickerSearchAction != null) pickerSearchAction.run(); }
     public void showCoverPicker(List<CoverSearch.Candidate> items, Models.Pick onPick, Runnable onClose) {
         this.pickerItems = items;
         this.pickerAt = 0;
@@ -1822,6 +1825,9 @@ public final class OrbitView extends View {
             }
         }
         drawHint(c, px + 44f * s, py + ph - 32f * s, "B", Strings.t("cancel"), false, this::closeCoverPicker);
+        drawHint(c, px + 230f * s, py + ph - 32f * s, "X", Strings.t("search"), false, () -> {
+            if (pickerSearchAction != null) pickerSearchAction.run();
+        });
         if (!pickerItems.isEmpty()) {
             drawHintRight(c, px + pw - 44f * s, py + ph - 32f * s, "A", Strings.t("select"), true, this::confirmCoverPicker);
         }
